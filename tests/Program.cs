@@ -22,6 +22,12 @@ var catalog = new Catalog(state, source, "5.0.0");
 var items = catalog.Load();
 Check(items.Count == 2);
 var n = items[0];
+var parsed = Readme.Parse(n with { Name="fallback", Description="fallback",
+    Readme="# GeoPreviewer Demo v1.0.1\n[Docs](docs/)\n\n**A short summary**\n## Example\n```sh\n# command\n```" });
+Check(parsed.Title=="Demo" && parsed.Summary=="A short summary");
+Check(parsed.Chapters.Single().Lines.Contains("# command"));
+Check(Readme.Parse(n with { Readme="" }).Title==n.Name);
+Check(items.All(i=>Readme.Parse(i).Summary==i.Description));
 Check(catalog.Compatible(n));
 Check(new Catalog(state, source,"5.0").Compatible(n));
 Check(!new Catalog(state, source,"4.9.9").Compatible(n));
