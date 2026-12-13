@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "category": "productivity",
+  "tags": [
+    "插件管理",
+    "扩展超市",
+    "GeoMarket"
+  ],
+  "icon": "assets/icon.svg",
+  "readme": "README.md",
+  "changelog": "CHANGELOG.md",
+  "languages": [
+    "zh-CN",
+    "en",
+    "fr",
+    "ru"
+  ],
+  "screenshots": [
+    "assets/market.png"
+  ]
+}
