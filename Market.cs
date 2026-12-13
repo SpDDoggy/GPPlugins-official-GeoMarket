@@ -25,6 +25,8 @@ internal sealed class MarketWindow : Window
     readonly IMarketHost host;
     readonly Catalog catalog;
     readonly CancellationTokenSource lifetime = new();
+    readonly TextBlock section = Label("",19,true);
+    readonly TextBlock count = Label("",13);
     readonly StackPanel list = new() { Spacing = 12 };
     readonly StackPanel sidebar = new() { Spacing = 6 };
     readonly TextBox search = new() { Width = 240 };
@@ -52,14 +54,15 @@ internal sealed class MarketWindow : Window
         foreach (var part in parts) row.Children.Add(part);
         return row;
     }
+    static SolidColorBrush Ink(string hex) => new(Color.Parse(hex));
     static IBrush Brush(string key, string fallback) =>
         Application.Current?.TryGetResource(key, null, out var value) == true && value is IBrush brush
             ? brush : new SolidColorBrush(Color.Parse(fallback));
 
     static Border Frame(Control child, Thickness padding) => new()
     {
-        Child = child, Padding = padding, Background=Brush("SurfaceBrush","#FFFFFF"), CornerRadius = new CornerRadius(9),
-        BorderBrush = new SolidColorBrush(Color.Parse("#408797A9")), BorderThickness = new Thickness(1)
+        Child = child, Padding = padding, Background=Brush("SurfaceBrush","#FFFFFF"), CornerRadius = new CornerRadius(11),
+        BorderBrush = new SolidColorBrush(Color.Parse("#308797A9")), BorderThickness = new Thickness(1)
     };
     Button ActionButton(string text, Func<Task> action, bool primary = false, string? icon = null)
     {
@@ -95,7 +98,7 @@ internal sealed class MarketWindow : Window
         this.host = host;
         Title = T("扩展超市","Extension store","Boutique d’extensions","Магазин расширений");
         AutomationProperties.SetAutomationId(this, "GeoMarketDialog");
-        Width = 960; Height = 648; MinWidth = 790; MinHeight = 480;
+        Width = 954; Height = 532; MinWidth = 790; MinHeight = 480;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         catalog = new Catalog(host.StateDirectory, host.OfflineDirectory, host.HostVersion);
         favoritesFile = Path.Combine(host.StateDirectory, "favorites.json");
@@ -116,24 +119,40 @@ internal sealed class MarketWindow : Window
         {
             if (await host.ManageAsync(this, "install")) { selected = 3; Render(); }
         });
-        var title = new Grid { ColumnDefinitions = new("*,Auto"), Margin = new Thickness(22,18) };
+        var title = new Grid { ColumnDefinitions = new("*,Auto"), Margin = new Thickness(23,15) };
+        search.Width=264; search.Height=32;
+        search.CornerRadius=new CornerRadius(7);
+        search.Padding=new Thickness(12,7);
         title.Children.Add(Row(host.Icon("GridViewSmall",22), Label(Title,20,true)));
         title.Children.Add(At(Row(search,refresh,install),1));
-        shell.Children.Add(title);
-        var body = new Grid { ColumnDefinitions = new("161,*"), Margin = new Thickness(20,0,10,0) };
-        sidebar.Margin = new Thickness(0,0,14,0);
-        body.Children.Add(sidebar);
-        list.Margin = new Thickness(0,0,12,4);
+        shell.Children.Add(new Border { Child=title, Background=Brush("SurfaceBrush","#FFFFFF"),
+            BorderThickness=new Thickness(0,0,0,1),BorderBrush=Ink("#298090A7") });
+        var body = new Grid { ColumnDefinitions = new("166,*") };
+        sidebar.Margin = new Thickness(12,20,12,12);
+        body.Children.Add(new Border { Child=sidebar, Background=Brush("SurfaceBrush","#FFFFFF"),
+            BorderBrush=Ink("#268090A7"), BorderThickness=new Thickness(0,0,1,0) });
+        list.Margin = new Thickness(0,0,12,6);
+        var workspace=new Grid { RowDefinitions=new("Auto,*"),Margin=new Thickness(22,19,10,0) };
+        var header=Row(section,new Border { Background=Ink("#E4EBF6"), CornerRadius=new CornerRadius(10),
+            Padding=new Thickness(8,2),VerticalAlignment=VerticalAlignment.Center,Child=count });
+        header.Margin=new Thickness(0,0,0,16);
+        count.Foreground=Ink("#72849B");
+        workspace.Children.Add(header);
         scroll.Content = list;
-        body.Children.Add(At(scroll,1));
+        workspace.Children.Add(At(scroll,0,1));
+        body.Children.Add(At(workspace,1));
         shell.Children.Add(At(body,0,1));
         var footer = new Grid { ColumnDefinitions = new("*,Auto"), Margin = new Thickness(22,10) };
         ToolTip.SetTip(status, status.Text);
         status.PropertyChanged += (_,e) => { if (e.Property == TextBlock.TextProperty) ToolTip.SetTip(status,status.Text); };
         footer.Children.Add(status);
         footer.Children.Add(At(ActionButton(T("关闭","Close","Fermer","Закрыть"), () => { Close(); return Task.CompletedTask; }),1));
-        shell.Children.Add(At(footer,0,2));
-        shell.Background=Brush("CanvasBrush","#F4F6F9");
+        shell.Children.Add(At(new Border { Child=footer, Background=Brush("SurfaceBrush","#FFFFFF"),
+            BorderBrush=Ink("#268090A7"),BorderThickness=new Thickness(0,1,0,0) },0,2));
+        shell.Background=Ink("#F4F7FB");
+        footer.Margin=new Thickness(22,9);
+        status.Foreground=Ink("#556780");
+        status.FontSize=12;
         Content = shell;
         Closed += (_,_) => lifetime.Cancel();
         Render();
@@ -145,15 +164,22 @@ internal sealed class MarketWindow : Window
         var names = new[] { T("发现","Discover","Découvrir","Обзор"), T("官方","Official","Officiel","Официальные"),
             T("社区","Community","Communauté","Сообщество"), T("已安装","Installed","Installées","Установлено"),
             T("可更新","Updates","Mises à jour","Обновления"), T("我的收藏","Favorites","Favoris","Избранное") };
+        section.Text=selected==0?T("发现扩展","Discover extensions","Découvrir les extensions","Обзор расширений"):names[selected];
         sidebar.Children.Clear();
+        string[] glyphs=["GridViewSmall","Tag","GroupObject","Stack","History","FavoriteStar"];
         for (var i=0; i<names.Length; i++)
         {
             var page=i;
-            var button = ActionButton(names[i], () => { selected=page; Render(); return Task.CompletedTask; }, selected==page);
+            var button = ActionButton(names[i], () => { selected=page; Render(); return Task.CompletedTask; });
+            button.Content=Row(host.Icon(glyphs[page],15), Label(names[i],13,selected==page));
+            button.Padding=new Thickness(13,9);
+            button.Background=Ink("#E6F0FF");
+            button.BorderBrush=Brushes.Transparent;
+            button.Foreground=Ink(selected==page?"#105CB9":"#40536D");
             if(selected!=page) { button.Background=Brushes.Transparent; button.BorderBrush=Brushes.Transparent; }
             button.HorizontalAlignment=HorizontalAlignment.Stretch;
             button.HorizontalContentAlignment=HorizontalAlignment.Left;
-            if (page == 3) button.Margin = new Thickness(0,16,0,0);
+            if (page == 3) sidebar.Children.Add(new Border {Height=1,Background=Ink("#258090A7"),Margin=new Thickness(10,10)});
             sidebar.Children.Add(button);
         }
         list.Children.Clear();
@@ -161,6 +187,8 @@ internal sealed class MarketWindow : Window
         var ids = items.Select(p=>p.Id).Concat(installed.Keys).Distinct().ToList();
         var listings = items.ToDictionary(p=>p.Id);
         var query = search.Text?.Trim() ?? "";
+        Grid? line=null;
+        var visible=0;
         foreach (var id in ids)
         {
             var item = listings.GetValueOrDefault(id);
@@ -170,15 +198,18 @@ internal sealed class MarketWindow : Window
                 4 => newer && catalog.Compatible(item!), 5 => favorites.Contains(id), _ => item!=null })) continue;
             var name = item?.Name ?? local!.Name;
             if (!$"{name} {id} {item?.Category} {item?.Description} {string.Join(' ',item?.Tags ?? [])}".Contains(query,StringComparison.OrdinalIgnoreCase)) continue;
-            var card = new StackPanel { Spacing=10 };
-            var heading = new Grid { ColumnDefinitions = new("Auto,*,Auto") };
-            heading.Children.Add(Frame(host.Icon(id switch { "geo.network"=>"BranchFork","geo.spatial"=>"MapLayers",_=>"GridViewSmall" },24),new Thickness(10)));
-            var title = new StackPanel { Margin=new Thickness(12,0), VerticalAlignment=VerticalAlignment.Center, Spacing=3 };
-            title.Children.Add(Label(name,16,true));
-            var meta = Label((item?.Official==true ? names[1]+"   ·   ":"") + id + "   ·   v" + (item?.Version??local!.Version),12);
-            meta.Opacity=.72;
+            var card = new StackPanel { Spacing=10,Margin=new Thickness(18,16,18,16) };
+            var heading = new Grid { ColumnDefinitions = new("*,Auto") };
+            var title=new StackPanel { Spacing=5 };
+            var display=Label(name,18,true);
+            display.MaxLines=1;
+            display.TextTrimming=TextTrimming.CharacterEllipsis;
+            display.Foreground=Ink("#182F50");
+            title.Children.Add(display);
+            var meta = Label((item?.Official==true ? names[1]+"   ·   ":"") + "v" + (item?.Version??local!.Version),12);
+            meta.Foreground=Ink("#5D718C");
             title.Children.Add(meta);
-            heading.Children.Add(At(title,1));
+            heading.Children.Add(title);
             var fav = favorites.Contains(id);
             heading.Children.Add(At(ActionButton(fav?T("取消收藏","Remove favorite","Retirer","Убрать"):names[5],() =>
             {
@@ -188,15 +219,34 @@ internal sealed class MarketWindow : Window
                 File.WriteAllBytes(favoritesFile+".tmp", JsonSerializer.SerializeToUtf8Bytes(next));
                 File.Move(favoritesFile+".tmp", favoritesFile,true);
                 favorites.Clear(); favorites.UnionWith(next); Render(); return Task.CompletedTask;
-            },false,fav?"FavoriteStarFill":"FavoriteStar"),2));
+            },false,fav?"FavoriteStarFill":"FavoriteStar"),1));
             card.Children.Add(heading);
-            if (item!=null)
+            if (item!=null && selected!=3 && selected!=4)
             {
-                var desc = Label(item.Description); desc.MaxLines=3; desc.TextTrimming=TextTrimming.CharacterEllipsis;
+                var summary=item.Official ? id switch
+                {
+                    "geo.network"=>T("规划最短路径、划分服务区，优化设施选址与配送路线。","Plan routes, service areas and facility locations.","Itinéraires, zones de desserte et implantation.","Маршруты, зоны обслуживания и размещение объектов."),
+                    "geo.spatial"=>T("创建缓冲区、叠加图层，分析矢量与栅格数据。","Create buffers, overlay layers and analyze raster data.","Tampons, superposition et analyse raster.","Буферы, наложение слоёв и анализ растров."),
+                    _=>item.Description
+                }:item.Description;
+                var desc = Label(summary,13);
+                desc.LineHeight=21; desc.Height=42; desc.MaxLines=2; desc.TextTrimming=TextTrimming.CharacterEllipsis;
+                desc.Foreground=Ink("#516581");
                 card.Children.Add(desc);
             }
             var actions = new WrapPanel();
-            void Add(Button b) { b.Margin=new Thickness(0,3,7,0); actions.Children.Add(b); }
+            void Add(Button b)
+            {
+                b.Margin=new Thickness(0,2,6,2);
+                b.FontSize=12;
+                if (b.Foreground!=Brushes.White)
+                {
+                    b.Background=Brushes.Transparent;
+                    b.BorderBrush=Brushes.Transparent;
+                    b.Foreground=Ink("#245B94");
+                }
+                actions.Children.Add(b);
+            }
             if (item!=null)
             {
                 if (local==null || newer)
@@ -208,6 +258,7 @@ internal sealed class MarketWindow : Window
                             var path=await Acquire(item);
                             if (await host.InstallAsync(this,path,id,item.Version,item.Sha256)) { selected=3; Render(); }
                         },true);
+                    get.MinWidth=82;
                     get.IsEnabled=compatible;
                     Add(get);
                 }
@@ -241,8 +292,19 @@ internal sealed class MarketWindow : Window
                 Manage(T("卸载","Uninstall","Désinstaller","Удалить"),"uninstall");
             }
             card.Children.Add(actions);
-            list.Children.Add(Frame(card,new Thickness(17,15)));
+            if(visible%2==0)
+            {
+                line=new Grid {ColumnDefinitions=new("*,16,*")};
+                list.Children.Add(line);
+            }
+            var tile=new Grid { RowDefinitions=new("Auto,*") };
+            if (item?.Official==true && (id is "geo.spatial" or "geo.network") && selected < 3)
+                tile.Children.Add(new MapCover(id));
+            tile.Children.Add(At(card,0,1));
+            line!.Children.Add(At(Frame(tile,default),visible%2*2));
+            visible++;
         }
+        count.Text=visible.ToString();
         if (list.Children.Count==0) list.Children.Add(Label(T("暂无扩展","No extensions","Aucune extension","Нет расширений")));
     }
 
@@ -267,7 +329,7 @@ internal sealed class MarketWindow : Window
             WindowStartupLocation=WindowStartupLocation.CenterOwner };
         var body=new StackPanel { Spacing=8, Margin=new Thickness(8,4,20,12) };
         body.Children.Add(Label(item.Name+"   v"+item.Version,21,true));
-        body.Children.Add(Label(item.Repository,12));
+        body.Children.Add(Label(item.Id+"   ·   "+item.Repository,12));
         body.Children.Add(Label(string.Join("   ·   ",item.Tags),12));
         foreach (var raw in item.Readme.Replace("\r","").Split('\n').Take(1200))
         {
