@@ -14,7 +14,7 @@ namespace GeoMarket;
 
 internal sealed record Listing(string Id, string Name, string Version, string Description, string Category,
     string Repository, bool Official, string Download, string Sha256, string MinVersion,
-    string MaxVersionExclusive, string Readme, string[] Tags);
+    string MaxVersionExclusive, string Readme, string[] Tags, string? Author = null);
 
 internal sealed class Catalog(string state, string offline, string hostVersion)
 {

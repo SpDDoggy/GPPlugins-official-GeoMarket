@@ -16,7 +16,17 @@ public sealed class Market : IGeoPlugin, IExtensionMarket
 {
     public void Activate(IPluginContext context) { }
     public void Dispose() { }
-    public Task ShowAsync(Window owner, IMarketHost host) => new MarketWindow(host).ShowDialog(owner);
+    public Task ShowAsync(Window owner, IMarketHost host) => Fit(new MarketWindow(host),owner).ShowDialog(owner);
+
+    internal static Window Fit(Window window, Window owner)
+    {
+        if(owner.Screens.ScreenFromWindow(owner) is { } screen)
+        {
+            window.Width=Math.Min(window.Width,screen.WorkingArea.Width/screen.Scaling-40);
+            window.Height=Math.Min(window.Height,screen.WorkingArea.Height/screen.Scaling-70);
+        }
+        return window;
+    }
 }
 
 internal sealed partial class MarketWindow : Window
@@ -98,7 +108,7 @@ internal sealed partial class MarketWindow : Window
         this.host = host;
         Title = T("扩展超市","Extension store","Boutique d’extensions","Магазин расширений");
         AutomationProperties.SetAutomationId(this, "GeoMarketDialog");
-        Width = 954; MinWidth = 790; MinHeight = 430;
+        Width = 1120; MinWidth = 790; MinHeight = 480;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         catalog = new Catalog(host.StateDirectory, host.OfflineDirectory, host.HostVersion);
         favoritesFile = Path.Combine(host.StateDirectory, "favorites.json");
@@ -108,7 +118,7 @@ internal sealed partial class MarketWindow : Window
             items = catalog.Load();
         }
         catch (Exception e) { status.Text = e.Message; }
-        Height = items.Count <= 2 ? 440 : 620;
+        Height = 740;
         search.PlaceholderText = T("搜索扩展","Search extensions","Rechercher","Поиск");
         search.TextChanged += (_, _) => Render();
         var refresh = ActionButton(T("刷新","Refresh","Actualiser","Обновить"), async () =>
@@ -160,6 +170,9 @@ internal sealed partial class MarketWindow : Window
         Render();
     }
 
+    static string Author(Listing item) => item.Official ? "春花的旺财" :
+        !string.IsNullOrWhiteSpace(item.Author) ? item.Author : new Uri(item.Repository).Segments[1].TrimEnd('/');
+
     void Render()
     {
         var installed = host.Installed().ToDictionary(p => p.Id);
@@ -200,7 +213,8 @@ internal sealed partial class MarketWindow : Window
             if (!documents.TryGetValue(id,out var doc) && item!=null)
                 documents[id]=doc=Readme.Parse(item);
             var name = doc?.Title ?? local!.Name;
-            if (!$"{name} {id} {item?.Category} {doc?.Summary} {string.Join(' ',item?.Tags ?? [])}".Contains(query,StringComparison.OrdinalIgnoreCase)) continue;
+            var author=item!=null ? Author(item) : local?.GetType().GetProperty("Author")?.GetValue(local) as string;
+            if (!$"{name} {author} {id} {item?.Category} {doc?.Summary} {string.Join(' ',item?.Tags ?? [])}".Contains(query,StringComparison.OrdinalIgnoreCase)) continue;
             var card = new StackPanel { Spacing=14,Margin=new Thickness(19,18,19,16) };
             var heading = new Grid { ColumnDefinitions = new("*,Auto") };
             var title=new StackPanel { Spacing=5 };
@@ -209,7 +223,7 @@ internal sealed partial class MarketWindow : Window
             display.TextTrimming=TextTrimming.CharacterEllipsis;
             display.Foreground=Ink("#182F50");
             title.Children.Add(display);
-            var meta = Label((item?.Official==true ? names[1]+"   ·   ":"") + "v" + (item?.Version??local!.Version),12);
+            var meta = Label((item?.Official==true ? names[1]+"   ·   ":"") + (string.IsNullOrWhiteSpace(author)?"":author+"   ·   ") + "v" + (item?.Version??local!.Version),13);
             meta.Foreground=Ink("#5D718C");
             title.Children.Add(meta);
             heading.Children.Add(title);
@@ -315,7 +329,7 @@ internal sealed partial class MarketWindow : Window
     {
         var doc=documents[item.Id];
         var dialog = new Window { Title=T("扩展详情","Extension details","Détails de l’extension","Об расширении"),
-            Width=820, Height=doc.Chapters.Count>0?484:300, MinWidth=610, MinHeight=260,
+            Width=1060, Height=doc.Chapters.Count>0?730:420, MinWidth=680, MinHeight=380,
             WindowStartupLocation=WindowStartupLocation.CenterOwner };
         var result=Label("",12);
         var link = new Button { Content=T("项目仓库","Repository","Dépôt","Репозиторий") };
@@ -361,6 +375,6 @@ internal sealed partial class MarketWindow : Window
         }
         bar.Children.Add(result);
         dialog.Content=Document(item,doc,bar);
-        await dialog.ShowDialog(this);
+        await Market.Fit(dialog,this).ShowDialog(this);
     }
 }

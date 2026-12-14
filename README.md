@@ -8,7 +8,7 @@
 
 在设置窗口左侧点击「扩展超市」。
 
-- 发现、官方、社区支持按名称、标签和插件 ID 搜索。卡片从索引中的 README 读取标题和简介，按内容高度排列。打开详情后可按章节查看功能、安装步骤和代码。
+- 发现、官方、社区支持按名称、标签和插件 ID 搜索。卡片从索引中的 README 读取标题和简介，按内容高度排列。打开详情后可连续阅读功能、安装步骤和代码。左侧目录跟随滚动，点击章节可以直接跳转。
 - 星形按钮仅保存本地收藏。详情里的 GitHub Star 在 Windows 默认安装位置检测 GitHub CLI。已登录时确认仓库后提交 Star。未安装或请求失败时打开仓库页面。
 - 安装前核对 SHA-256、插件 ID 和版本，再由宿主显示授权窗口。启用设置随设置窗口保存。未上架的旧插件仍可本地安装、更新和卸载。
 - 刷新使用 [目录索引](https://github.com/SpDDoggy/GeoPreviewer-PluginRegistry)。在线功能需要可匿名访问的索引及 Release 资源。刷新失败保留当前列表。
@@ -29,6 +29,6 @@ python build.py --source ../GeoPreviewer --host <GeoPreviewer.Mcp.exe>
 dotnet run --project tests/CatalogTests.csproj -- ../GeoPreviewer-PluginRegistry/offline
 ```
 
-生成文件位于 dist/1.0.0。作为随附插件时，将核验后的 GeoMarket-1.0.0.gpplugin 复制到宿主源码的 src/GeoPreviewer/Plugins/GeoMarket.gpplugin 再编译。宿主仅在打开窗口时加载随附包。用户显式信任并启用的同 ID 升级包可替换随附版本。
+生成文件位于 dist/1.0.1。作为随附插件时，将核验后的 GeoMarket-1.0.1.gpplugin 复制到宿主源码的 src/GeoPreviewer/Plugins/GeoMarket.gpplugin 再编译。宿主仅在打开窗口时加载随附包。用户显式信任并启用的同 ID 升级包可替换随附版本。
 
 [插件注册规范](https://github.com/SpDDoggy/GeoPreviewer-PluginRegistry) · [更新记录](CHANGELOG.md) · [图标来源](assets/NOTICE.md)

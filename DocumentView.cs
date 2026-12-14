@@ -68,38 +68,68 @@ internal sealed partial class MarketWindow
         var desc=Label(doc.Summary,14);
         desc.Foreground=Ink("#3B5575"); desc.LineHeight=22; desc.MaxLines=3; desc.TextTrimming=TextTrimming.CharacterEllipsis;
         intro.Children.Add(desc);
-        var meta=Label("v"+item.Version+"    ·    "+item.Id,12);
+        var meta=Label(Author(item)+"    ·    v"+item.Version+"    ·    "+item.Id,13);
         meta.Foreground=Ink("#647A94");
         intro.Children.Add(meta);
         layout.Children.Add(intro);
-        var split=new Grid {ColumnDefinitions=new("180,*")};
+        var split=new Grid {ColumnDefinitions=new("224,*")};
         var nav=new StackPanel {Margin=new Thickness(12,16),Spacing=4};
-        var reader=new ScrollViewer();
+        var pages=new StackPanel();
+        var reader=new ScrollViewer { Content=pages, Name="DocumentReader" };
+        var directory=new ScrollViewer { Content=nav, Name="DocumentDirectory" };
         var buttons=new List<Button>();
-        void Select(int index)
+        int active=-1;
+        void Highlight(int index)
         {
+            if(active==index) return;
+            active=index;
             for(int i=0;i<buttons.Count;i++)
             {
                 buttons[i].Background=i==index?Ink("#E2EEFF"):Brushes.Transparent;
                 buttons[i].Foreground=Ink(i==index?"#135FBA":"#415A76");
                 buttons[i].FontWeight=i==index?FontWeight.SemiBold:FontWeight.Normal;
             }
-            reader.Content=ChapterContent(doc.Chapters[index]);
-            reader.Offset=default;
+            if(directory.Viewport.Height<=0) return;
+            var bounds=buttons[index].Bounds;
+            var y=directory.Offset.Y;
+            if(bounds.Y<y) y=bounds.Y;
+            else if(bounds.Bottom+nav.Margin.Top+8>y+directory.Viewport.Height)
+                y=bounds.Bottom+nav.Margin.Top+8-directory.Viewport.Height;
+            directory.Offset=new Vector(0,Math.Max(0,y));
+        }
+        void Follow()
+        {
+            int current=0;
+            for(int i=1;i<pages.Children.Count && pages.Children[i].Bounds.Top<=reader.Offset.Y+2;i++)
+                current=i;
+            Highlight(current);
         }
         for(int i=0;i<doc.Chapters.Count;i++)
         {
             var index=i;
-            var b=new Button { Content=Label(doc.Chapters[i].Title,13),HorizontalAlignment=HorizontalAlignment.Stretch,
-                HorizontalContentAlignment=HorizontalAlignment.Left,Padding=new Thickness(12,9),
+            var caption=Label(doc.Chapters[i].Title,14);
+            caption.LineHeight=23;
+            var b=new Button { Content=caption,HorizontalAlignment=HorizontalAlignment.Stretch,
+                HorizontalContentAlignment=HorizontalAlignment.Stretch,VerticalContentAlignment=VerticalAlignment.Center,
+                Height=double.NaN,MaxHeight=double.PositiveInfinity,MinHeight=40,Padding=new Thickness(14,9),
                 CornerRadius=new CornerRadius(6),BorderThickness=new Thickness(0) };
-            b.Click+=(_,_)=>Select(index);
+            b.Click+=(_,_)=>{
+                reader.Offset=new Vector(0,pages.Children[index].Bounds.Top);
+                Highlight(index);
+            };
             buttons.Add(b);nav.Children.Add(b);
+            pages.Children.Add(new Border { Child=ChapterContent(doc.Chapters[index]),
+                BorderBrush=Ink("#E6EDF5"),BorderThickness=new Thickness(0,i==0?0:1,0,0) });
         }
         if(buttons.Count>0)
         {
-            Select(0);
-            split.Children.Add(new Border {Background=Ink("#F5F8FC"),Child=new ScrollViewer{Content=nav}});
+            // The last short chapter must also be able to align with the top of the viewport.
+            reader.ScrollChanged+=(_,_)=>{
+                pages.Children[^1].MinHeight=reader.Viewport.Height;
+                Follow();
+            };
+            Highlight(0);
+            split.Children.Add(new Border {Background=Ink("#F5F8FC"),Child=directory});
             split.Children.Add(At(reader,1));
             layout.Children.Add(At(new Border {BorderThickness=new Thickness(0,1,0,0),BorderBrush=Ink("#E1E9F2"),Child=split},0,1));
         }

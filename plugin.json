@@ -1,8 +1,8 @@
 {
   "id": "geo.market",
   "name": "扩展超市",
-  "author": "SpDDoggy",
-  "version": "1.0.0",
+  "author": "春花的旺财",
+  "version": "1.0.1",
   "apiVersion": "1",
   "permissions": [
     "managed.run"
