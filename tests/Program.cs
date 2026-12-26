@@ -15,7 +15,8 @@ async Task Throws<T>(Func<Task> task) where T : Exception
     catch(T) {count++;return;}
     throw new Exception("Missing " + typeof(T).Name + " #" + count);
 }
-var root = Path.Combine(Path.GetTempPath(), "catalog-" + Guid.NewGuid().ToString("N"));
+using var workspace = new TestDirectory();
+var root = workspace.Root;
 var state = Directory.CreateDirectory(Path.Combine(root,"state")).FullName;
 var source = Directory.CreateDirectory(Path.Combine(root,"source")).FullName;
 var catalog = new Catalog(state, source, "5.0.0");
@@ -68,7 +69,9 @@ File.Copy(Path.Combine(args[0],n.Download),Path.Combine(source,n.Download));
 File.Copy(Path.Combine(args[0],items[1].Download),Path.Combine(source,items[1].Download));
 foreach (var item in items)
 {
-    var p = await catalog.DownloadAsync(item,default);
+    var progress = new ProgressLog();
+    var p = await catalog.DownloadAsync(item,default,progress);
+    Check(progress.Values.Count>1 && progress.Values.Last()==1 && progress.Values.SequenceEqual(progress.Values.Order()));
     Check(File.Exists(p));
     Check((await catalog.DownloadAsync(item with { Download=item.Repository+"/releases/download/v"+item.Version+"/"+item.Download },default))==p);
     Check(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(p))).Equals(item.Sha256,StringComparison.OrdinalIgnoreCase));
@@ -138,4 +141,145 @@ var invalidApi=await Fixture("1.2", ["worker.panel"]);
 await Throws<InvalidDataException>(()=>stable.DownloadAsync(invalidApi,default));
 var hiddenPanel=await Fixture("1.0", ["worker.panel"]);
 await Throws<InvalidDataException>(()=>stable.DownloadAsync(hiddenPanel,default));
+var unknown=await Fixture("1.1", ["unknown.capability"]);
+await Throws<InvalidDataException>(()=>preview.DownloadAsync(unknown,default));
+
+var remote = Path.Combine(root,"remote");
+Listing Tagged(string number,string min,string max,string api) => n with
+{
+    Version=number, MinVersion=min, MaxVersionExclusive=max, MinApiVersion=api,
+    Download=n.Repository+"/releases/download/v"+number+"/Network.gpplugin"
+};
+var previous = Tagged("1.10","5.0.3","5.1","1.0");
+var current = Tagged("2.0","5.1","6.0","1.2");
+var rejected = Tagged("3.0","5.0","6.0","1.0");
+var remoteIndex = JsonSerializer.Serialize(new {schemaVersion=1,plugins=new[]{previous},
+    releases=new[]{rejected,current,previous}},JsonSerializerOptions.Web);
+const string raw="https://raw.githubusercontent.com/SpDDoggy/GPPlugins-official-NetworkAnalysis/v";
+var fake = new GitHubHandler();
+fake.Respond = uri =>
+{
+    if (uri.AbsolutePath.EndsWith("/catalog/index.json")) return fake.Text(remoteIndex);
+    if (uri.AbsolutePath.EndsWith("plugin.json"))
+    {
+        var version=uri.Segments[^2].Trim('/')[1..];
+        return fake.Text(JsonSerializer.Serialize(new {
+            id=n.Id,version, apiVersion="1",minApiVersion=version=="2.0"?"1.2":"1.0",
+            permissions=new[]{"managed.run","worker.run"},managed="Extension.dll",
+            requires=version=="3.0"?new[]{"future.feature"}:version=="2.0"?new[]{"worker.panel"}:Array.Empty<string>(),
+            worker=version=="2.0"?new{protocol="frame/1"}:null
+        }));
+    }
+    if(uri.AbsoluteUri==raw+"2.0/README.md")return fake.Text("# 2.0\n\n![Demo](docs/real.gif)");
+    if(uri.AbsoluteUri==raw+"2.0/CHANGELOG.md")return fake.Text("# Notes\n\n## 2.0\nNew");
+    if(uri.AbsoluteUri==raw+"2.0/docs/real.gif")return fake.Text("GIF89a");
+    if(uri.AbsolutePath.EndsWith("/releases"))
+    {
+        object Tag(string version,bool draft=false,bool prerelease=false)=>new
+        {
+            tag_name="v"+version,draft,prerelease,published_at="2026-12-02T17:20:34Z",body="Notes for "+version,
+            assets=new[]{new{name="Network.gpplugin",size=32768,digest="sha256:"+n.Sha256,browser_download_url=current.Download}}
+        };
+        return fake.Text(JsonSerializer.Serialize(new[]{Tag("2.10"),Tag("2.0"),Tag("4.1",true),Tag("4.2",false,true)}));
+    }
+    if(uri.Host=="api.github.com")return fake.Text("{\"stargazers_count\":12}");
+    return fake.Text("bad content");
+};
+using var client=new HttpClient(fake);
+var modern=new Catalog(remote,source,"5.1.0","1.2"){Transport=client};
+var legacy=new Catalog(remote,source,"5.0.3","1.1"){Transport=client};
+modern.Source="GitHub";
+Check(legacy.Source=="github");
+Check((await modern.RefreshAsync(default)).Single().Version=="2.0");
+Check(modern.Versions(n.Id).Select(v=>v.Version).SequenceEqual(["3.0","2.0","1.10"]));
+Check(modern.Versions("other").Count==0 && !modern.Compatible(modern.Versions(n.Id)[0]));
+Check(!modern.HasOfflineIndex && legacy.Load().Single().Version=="1.10");
+var savedIndex=JsonDocument.Parse(File.ReadAllText(Path.Combine(remote,"catalog.json")));
+Check(savedIndex.RootElement.GetProperty("plugins").EnumerateArray().Single().GetProperty("version").GetString()=="1.10");
+var selected=modern.Load().Single();
+var details=await modern.DetailsAsync(selected,default);
+Check(!details.Cached && details.Compatible && details.Runtime==".NET + Worker"&&details.MinApiVersion=="1.2");
+Check(details.Stars==12 && details.Readme.StartsWith("# 2.0") && details.Changelog.Contains("New"));
+Check(details.Releases.Length==2 && details.Published?.Year==2026 && details.Size==32768);
+Check(details.Permissions.Contains("worker.run") && details.Requires.Contains("worker.panel"));
+var before=fake.Count;
+Check((await modern.DetailsAsync(selected,default)).Cached && fake.Count==before);
+var media=new Uri(raw+"2.0/docs/real.gif");
+var shots=await Task.WhenAll(Enumerable.Range(0,5).Select(i=>modern.MediaAsync(media,default)));
+Check(fake.Count==before+1 && shots.All(x=>x.SequenceEqual("GIF89a"u8.ToArray())));
+await Throws<IOException>(()=>modern.MediaAsync(new Uri(raw+"2.0/docs/bad.png"),default));
+foreach(var link in new[]{"file:///C:/windows/hosts","https://raw.githubusercontent.com.evil.org/file.png",
+    "https://github.com/owner/repo/web.png","https://user@raw.githubusercontent.com/file","http://raw.githubusercontent.com/file"})
+    await Throws<InvalidDataException>(()=>modern.MediaAsync(new Uri(link),default));
+await Throws<OperationCanceledException>(()=>modern.MediaAsync(media,new CancellationToken(true)));
+fake.Respond=_=>throw new HttpRequestException();
+var fallback=await modern.DetailsAsync(selected,default,true);
+Check(fallback.Cached && fallback.Readme==details.Readme && fallback.Stars==details.Stars);
+await Throws<HttpRequestException>(()=>modern.RefreshAsync(default));
+Check(modern.Load().Single().Version=="2.0");
+before=fake.Count;
+modern.OfflineOnly=true;
+Check((await modern.MediaAsync(media,default)).Length==6 && fake.Count==before);
+File.WriteAllText(path,Text(n));
+Check(legacy.Load().Single().Version==n.Version && legacy.HasOfflineIndex);
+var offlineDetails=await legacy.DetailsAsync(n,default);
+Check(offlineDetails.Cached && offlineDetails.Readme==n.Readme && fake.Count==before);
+var throttled = new GitHubHandler();
+int apiCalls=0;
+throttled.Respond=uri=>{
+    if(uri.Host!="api.github.com")return throttled.Text("# Available");
+    Interlocked.Increment(ref apiCalls);
+    var response=new HttpResponseMessage(System.Net.HttpStatusCode.Forbidden);
+    response.Headers.Add("X-RateLimit-Remaining","0");
+    response.Headers.Add("X-RateLimit-Reset",(DateTimeOffset.UtcNow.ToUnixTimeSeconds()+120).ToString());
+    return response;
+};
+using var limitedClient=new HttpClient(throttled);
+var limited=new Catalog(remote,source,"5.1.0","1.2"){Transport=limitedClient};
+await limited.DetailsAsync(selected,default,true);
+var firstCalls=apiCalls;
+var retried=await limited.DetailsAsync(selected,default,true);
+Check(limited.ApiLimited&&firstCalls>0&&apiCalls==firstCalls);
+Check(retried.Stars==12&&retried.Readme=="# Available"&&retried.Releases.Length>0);
+if(args.Contains("--live"))
+{
+    var online = new Catalog(Path.Combine(root,"public"), Path.Combine(root,"none"), "5.1.0","1.2");
+    var results = await online.RefreshAsync(default);
+    Check(results.Count(x=>x.Official)>=3);
+    foreach(var row in results)
+    {
+        var live=await online.DetailsAsync(row,default);
+        Console.WriteLine($"{row.Id} {row.Version} API {live.MinApiVersion} stars={live.Stars} releases={live.Releases.Length} {live.Published:yyyy-MM-dd} cached={live.Cached} readme={live.Readme.Length}");
+        Check(live.Compatible && !live.Cached && live.Readme.Length>0 && live.Releases.Any(v=>v.Version==row.Version));
+        if(row.Id=="geo.spatial")
+        {
+            var image=await online.MediaAsync(new Uri("https://raw.githubusercontent.com/SpDDoggy/GPPlugins-official-SpatialAnalysis/v"+row.Version+"/docs/toolbox-star.png"),default);
+            var gif=await online.MediaAsync(new Uri("https://raw.githubusercontent.com/SpDDoggy/GeoPreviewer/main/assets/readme/zh-CN-map.gif"),default);
+            Check(image[0]==0x89 && gif[0]=='G');
+            Console.WriteLine($"PNG {image.Length} bytes, GIF {gif.Length} bytes");
+        }
+    }
+}
 Console.WriteLine($"PASS {count} checks; offline packages {items[0].Version}, {items[1].Version}");
+
+sealed class ProgressLog : IProgress<double>
+{
+    public List<double> Values {get;} = [];
+    public void Report(double value)=>Values.Add(value);
+}
+sealed class GitHubHandler : HttpMessageHandler
+{
+    public int Count;
+    public Func<Uri,HttpResponseMessage> Respond = _=>throw new NotImplementedException();
+    public HttpResponseMessage Text(string text)=>new(){ Content=new StringContent(text) };
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
+    {
+        Interlocked.Increment(ref Count);
+        return Task.FromResult(Respond(request.RequestUri!));
+    }
+}
+sealed class TestDirectory : IDisposable
+{
+    public string Root { get; }=Directory.CreateTempSubdirectory("catalog-").FullName;
+    public void Dispose()=>Directory.Delete(Root,true);
+}

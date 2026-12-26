@@ -1,37 +1,50 @@
 # 扩展超市
 
-在 GeoPreviewer 5 中查找、收藏、下载和管理扩展。
+在 GeoPreviewer 中查找扩展、阅读使用说明、管理安装和更新。
 
-![扩展超市](assets/market.png)
+![扩展目录与空间分析详情](assets/market.png)
 
-## 使用
+## 浏览扩展
 
-在设置窗口左侧点击「扩展超市」。
+打开「设置」中的「扩展超市」。在左侧按名称、作者、标签或插件 ID 搜索，也可以展开「已安装」「可更新」「我的收藏」。拖动两栏之间的分隔线调整宽度，双击分隔线恢复默认宽度。
 
-- 发现、官方、社区支持按名称、标签和插件 ID 搜索。卡片从索引中的 README 读取标题和简介，按内容高度排列。打开详情后可连续阅读功能、安装步骤和代码。左侧目录跟随滚动，点击章节可以直接跳转。
-- 星形按钮仅保存本地收藏。详情里的 GitHub Star 在 Windows 默认安装位置检测 GitHub CLI。已登录时确认仓库后提交 Star。未安装或请求失败时打开仓库页面。
-- 发现页按当前 GeoPreviewer 版本和插件 API 选择可用版本。可更新页只列出比本机版本新的兼容包，显示升级前后的版本号。已安装页保留本地扩展的启停、更新和卸载入口。
-- 安装前核对 SHA-256、插件 ID、版本和包内 API 要求，再由宿主显示授权窗口。启用设置随设置窗口保存。
-- 刷新使用 [目录索引](https://github.com/SpDDoggy/GeoPreviewer-PluginRegistry)。在线功能需要可匿名访问的索引及 Release 资源。刷新失败保留当前列表。
-- 离线使用时把目录生成的 index.json 和对应 .gpplugin 放在安装目录的 resources/market 下。仅有内置索引时可手动选择同一哈希的包。应用优先读取离线目录，其次使用缓存及内置目录。
+选择扩展后，右侧显示概览、更新日志、历史版本和权限。概览读取对应版本标签的 README。点击章节目录可以跳转，点击图片可以放大。空间分析和网络分析还提供摩纳哥地图交互示例。GP 实机演示来自 GeoPreviewer 主仓库。
 
-![按章节阅读空间分析](assets/details.png)
+右上角的星形按钮只改变本机收藏。作者信息旁的 GitHub Star 操作独立于本机收藏。如果 Windows 已安装 GitHub CLI 并完成登录，确认仓库后才提交 Star。没有 CLI 或请求失败时可转到仓库页面。
 
-## 插件介绍
+## 安装与更新
 
-在 README 中使用一级标题命名插件，将一句简短的功能介绍单独写在第一行正文。二级标题会成为详情页的章节导航。列表和围栏代码块可以直接放在对应章节下。图片与外部链接可在项目仓库查看。
+选择「安装」或「更新」后，超市核对安装包摘要、插件 ID、版本和 API。用户在 GP 的安装窗口确认权限，授权默认不勾选。下载期间可以继续浏览其他扩展或取消下载。
+
+右键点击扩展，或打开详情右上角的更多菜单，可下载、复制插件 ID、访问仓库或管理本地安装。通过左上角加号选择本地 .gpplugin。启用与停用设置随设置窗口保存。
+
+## 版本兼容
+
+GeoMarket 1.2.0 支持 GP 5.0.3 和 5.1。超市版本号和插件 API 版本号相互独立。
+
+- GP 5.0.3 支持插件 API 1.1。支持独立面板计算进程的 GP 5.1 支持 API 1.2。
+- 目录按当前宿主版本、最低 API 和必需能力选择兼容版本。宿主范围包含下限，不含上限。
+- 「历史版本」可显示不兼容版本。仅在仓库发布但尚未收录的版本提供发布页链接，不提供安装按钮。回退兼容的旧版前需要确认。
+
+![摩纳哥缓冲区示例](assets/details.png)
+
+## 联网与离线
+
+打开超市时先显示本地目录。联网刷新使用[扩展目录](https://github.com/SpDDoggy/GeoPreviewer-PluginRegistry)。GitHub API 限流时优先使用本机缓存，首次访问时可能没有 Star 数量、发布日期或完整 Release 记录。
+
+点击设置可以选择目录源或「仅使用离线缓存」。完整离线分发可将 index.json 和对应的 .gpplugin 放入安装目录的 resources/market。加载优先级依次为离线目录、缓存、内置目录。
 
 ## 开发
 
-需要 .NET 10、GeoPreviewer 5.0.3 的契约源码和 GeoPreviewer.Mcp.exe。面向两个版本分发时，使用较早的 5.0.3 契约编译，并在 5.0.3 和 5.1 上分别打开超市验证。传入的源码目录应为单独的构建副本。
+插件作者可在版本标签的 README.md 中使用 Markdown 标题、列表、表格、代码块和图片。图片建议使用仓库相对路径。PNG、JPEG 和 GIF 文件上限为 16 MiB。图片及动图在进入可见区域时加载。
 
-```powershell
+构建需要 .NET 10、GP 5.0.3 的契约源码副本和配套 GeoPreviewer.Mcp.exe。
+
+~~~powershell
 python build.py --source ../GeoPreviewer --host <GeoPreviewer.Mcp.exe>
 dotnet run --project tests/CatalogTests.csproj -- ../GeoPreviewer-PluginRegistry/offline
-```
+~~~
 
-生成文件位于 dist/1.1.0。作为随附插件时，将核验后的 GeoMarket-1.1.0.gpplugin 复制到宿主源码的 src/GeoPreviewer/Plugins/GeoMarket.gpplugin 再编译。宿主仅在打开窗口时加载随附包。用户显式信任并启用的同 ID 升级包可替换随附版本。
+输出目录为 dist/1.2.0。集成到 GP 5.1 时，将核验过的 GeoMarket-1.2.0.gpplugin 复制到 src/GeoPreviewer/Plugins/GeoMarket.gpplugin 再编译。GP 5.0.3 可直接安装独立插件包。
 
-目录继续使用 schemaVersion 1。旧版读取每个 ID 只有一个版本的 plugins。新版优先使用完整的 releases 列表，列表缺失时读取 plugins。宿主版本包含下限、不含上限。若任一安装没有兼容版本，超市保留本地管理功能，隐藏相应的在线安装和更新入口。
-
-[插件注册规范](https://github.com/SpDDoggy/GeoPreviewer-PluginRegistry) · [更新记录](CHANGELOG.md) · [图标来源](assets/NOTICE.md)
+[插件注册规范](https://github.com/SpDDoggy/GeoPreviewer-PluginRegistry)　[更新记录](CHANGELOG.md)　[图标和数据来源](assets/NOTICE.md)

@@ -16,17 +16,36 @@ namespace GeoMarket;
 internal sealed record Listing(string Id, string Name, string Version, string Description, string Category,
     string Repository, bool Official, string Download, string Sha256, string MinVersion,
     string MaxVersionExclusive, string Readme, string[] Tags, string? Author = null,
-    string MinApiVersion = "1.0");
+    string MinApiVersion = "1.0", string[]? Requires = null);
 
-internal sealed class Catalog(string state, string offline, string hostVersion, string hostApi = "1.1")
+internal sealed partial class Catalog(string state, string offline, string hostVersion, string hostApi = "1.1")
 {
     private sealed record Index(int SchemaVersion, Listing[] Plugins, Listing[]? Releases = null);
+    private sealed record Snapshot(bool Offline, Dictionary<string, Listing[]> Versions);
+    private volatile Snapshot snapshot = new(false,new());
+    public bool HasOfflineIndex => snapshot.Offline;
+    public bool OfflineOnly { get; set; }
+    internal HttpClient Transport { get; init; } = Client;
+    public IReadOnlyList<Listing> Versions(string id) => snapshot.Versions.GetValueOrDefault(id) ?? [];
+    private string SourceFile => Path.Combine(state, "catalog-source.txt");
+    public string Source
+    {
+        get => File.Exists(SourceFile) ? File.ReadAllText(SourceFile).Trim().ToLowerInvariant() : "github";
+        set
+        {
+            var name = value.ToLowerInvariant();
+            if (name is not ("github" or "gitee")) throw new InvalidDataException("扩展目录源无效");
+            Directory.CreateDirectory(state);
+            File.WriteAllText(SourceFile, name);
+        }
+    }
     private const int IndexLimit = 16 * 1024 * 1024;
     private const int PackageLimit = 1024 * 1024 * 1024;
     private const string GitHub = "https://raw.githubusercontent.com/SpDDoggy/GeoPreviewer-PluginRegistry/main/catalog/index.json";
     private const string Gitee = "https://gitee.com/springdoogy/GeoPreviewer-PluginRegistry/raw/main/catalog/index.json";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { AllowDuplicateProperties = false };
-    private static readonly HttpClient Client = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+    private static readonly HttpClient Client = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
+        { Timeout = Timeout.InfiniteTimeSpan, DefaultRequestHeaders = { UserAgent = { new("GeoPreviewer-GeoMarket","1") } } };
     private string Cache => Path.Combine(state, "catalog.json");
 
     private static bool AllowedRedirect(Uri source, Uri target)
@@ -50,7 +69,7 @@ internal sealed class Catalog(string state, string offline, string hostVersion, 
             try
             {
                 using var input = File.OpenRead(path);
-                return Parse(input);
+                return Publish(Parse(input), path != Cache);
             }
             catch (Exception e) when (e is IOException or JsonException or InvalidDataException or UnauthorizedAccessException)
             {
@@ -59,10 +78,10 @@ internal sealed class Catalog(string state, string offline, string hostVersion, 
         }
         using var bundled = typeof(Catalog).Assembly.GetManifestResourceStream("GeoMarket.index.json")
             ?? throw new InvalidDataException("缺少内置扩展目录");
-        return Parse(bundled);
+        return Publish(Parse(bundled),false);
     }
 
-    private Listing[] Parse(Stream input)
+    private static Index Parse(Stream input)
     {
         if (input.Length > IndexLimit) throw new InvalidDataException("扩展目录过大");
         var index = JsonSerializer.Deserialize<Index>(input, Json);
@@ -76,7 +95,6 @@ internal sealed class Catalog(string state, string offline, string hostVersion, 
         }
         // Old clients see one ID in plugins. New clients select from the complete
         // release set, including when the same cache is shared across installations.
-        var selected = new Dictionary<string, Listing>(StringComparer.Ordinal);
         var versions = new HashSet<(string, Version)>();
         var repositories = index.Plugins.ToDictionary(p => p.Id, p => p.Repository);
         foreach (var item in index.Releases ?? index.Plugins)
@@ -86,10 +104,17 @@ internal sealed class Catalog(string state, string offline, string hostVersion, 
                 repositories.TryGetValue(item.Id, out var repo) && item.Repository != repo)
                 throw new InvalidDataException("扩展版本重复或来源不一致");
             repositories[item.Id] = item.Repository;
-            if (Compatible(item) && (!selected.TryGetValue(item.Id, out var prior) || Newer(item, prior.Version)))
-                selected[item.Id] = item;
         }
-        return selected.Values.ToArray();
+        return index;
+    }
+
+    private Listing[] Publish(Index index,bool local)
+    {
+        var byId = (index.Releases ?? index.Plugins).GroupBy(p => p.Id)
+            .ToDictionary(g => g.Key, g => g.OrderByDescending(p => Normalize(Version.Parse(p.Version))).ToArray());
+        var selected = byId.Values.Select(group => group.FirstOrDefault(Compatible)).OfType<Listing>().ToArray();
+        snapshot = new(local, byId);
+        return selected;
     }
 
     private static void Validate(Listing item)
@@ -98,6 +123,7 @@ internal sealed class Catalog(string state, string offline, string hostVersion, 
             !Regex.IsMatch(item.Id, @"\A[a-z][a-z0-9_-]*(?:\.[a-z0-9_-]+)*\z") ||
             string.IsNullOrWhiteSpace(item.Name) || string.IsNullOrWhiteSpace(item.Category) ||
             item.Description is null || item.Readme is null || item.Tags is null || Array.Exists(item.Tags, t => t is null) ||
+            item.Requires is { Length: > 256 } || item.Requires?.Any(s => string.IsNullOrWhiteSpace(s) || s.Length>96)==true ||
             !Regex.IsMatch(item.MinApiVersion ?? "", @"\A1\.(0|[1-9][0-9]{0,8})\z") ||
             !Version.TryParse(item.Version, out _) || !Version.TryParse(item.MinVersion, out var min) ||
             !Version.TryParse(item.MaxVersionExclusive, out var max) || Normalize(min) >= Normalize(max) ||
@@ -136,16 +162,16 @@ internal sealed class Catalog(string state, string offline, string hostVersion, 
     public bool Compatible(Listing item) =>
         Version.TryParse(hostVersion, out var host) &&
         Version.TryParse(hostApi, out var api) && Version.TryParse(item.MinApiVersion, out var required) &&
-        required.Major == api.Major && required <= api &&
+        required.Major == api.Major && required <= api && Supports(item.Requires, api) &&
         Version.TryParse(item.MinVersion, out var min) &&
         Version.TryParse(item.MaxVersionExclusive, out var max) &&
         Normalize(min) <= Normalize(host) && Normalize(host) < Normalize(max);
 
     public async Task<IReadOnlyList<Listing>> RefreshAsync(CancellationToken token)
     {
-        var config = Path.Combine(state, "catalog-source.txt");
-        var source = File.Exists(config) ? (await File.ReadAllTextAsync(config, token).ConfigureAwait(false)).Trim() : "github";
-        var uri = source.ToLowerInvariant() switch
+        token.ThrowIfCancellationRequested();
+        if (OfflineOnly) return Load();
+        var uri = Source switch
         {
             "github" => GitHub,
             "gitee" => Gitee,
@@ -158,16 +184,20 @@ internal sealed class Catalog(string state, string offline, string hostVersion, 
         try
         {
             await FetchAsync(uri, temp, IndexLimit, timeout.Token).ConfigureAwait(false);
-            Listing[] entries;
-            using (var input = File.OpenRead(temp)) entries = Parse(input);
+            Index index;
+            using (var input = File.OpenRead(temp)) index = Parse(input);
+            index = await CheckManifestsAsync(index, timeout.Token).ConfigureAwait(false);
+            var encoded = JsonSerializer.SerializeToUtf8Bytes(index, CacheJson);
+            if (encoded.Length > IndexLimit) throw new InvalidDataException("扩展目录过大");
+            await File.WriteAllBytesAsync(temp,encoded,timeout.Token).ConfigureAwait(false);
             timeout.Token.ThrowIfCancellationRequested();
             File.Move(temp, Cache, true);
-            return entries;
+            return Publish(index,false);
         }
         finally { File.Delete(temp); }
     }
 
-    public async Task<string> DownloadAsync(Listing item, CancellationToken token)
+    public async Task<string> DownloadAsync(Listing item, CancellationToken token, IProgress<double>? progress = null)
     {
         token.ThrowIfCancellationRequested();
         Validate(item);
@@ -175,7 +205,11 @@ internal sealed class Catalog(string state, string offline, string hostVersion, 
         var file = Path.GetFileName(item.Download);
         var directory = Path.Combine(state, "packages", item.Sha256.ToUpperInvariant());
         var result = Path.Combine(directory, file);
-        if (File.Exists(result) && await VerifyAsync(result, item, token).ConfigureAwait(false)) return result;
+        if (File.Exists(result) && await VerifyAsync(result, item, token).ConfigureAwait(false))
+        {
+            progress?.Report(1);
+            return result;
+        }
 
         Directory.CreateDirectory(directory);
         var temp = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
@@ -187,19 +221,20 @@ internal sealed class Catalog(string state, string offline, string hostVersion, 
                 if ((File.GetAttributes(local) & FileAttributes.ReparsePoint) != 0)
                     throw new InvalidDataException("离线包不能是链接");
                 await using var input = File.OpenRead(local);
-                await CopyAsync(input, temp, PackageLimit, token).ConfigureAwait(false);
+                await CopyAsync(input, temp, PackageLimit, token, input.Length, progress).ConfigureAwait(false);
             }
             else
             {
-                if (file == item.Download) throw new FileNotFoundException("未找到离线扩展包", local);
+                if (OfflineOnly || file == item.Download) throw new FileNotFoundException("未找到离线扩展包", local);
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
                 timeout.CancelAfter(TimeSpan.FromMinutes(15));
-                await FetchAsync(item.Download, temp, PackageLimit, timeout.Token).ConfigureAwait(false);
+                await FetchAsync(item.Download, temp, PackageLimit, timeout.Token, progress).ConfigureAwait(false);
             }
             if (!await VerifyAsync(temp, item, token).ConfigureAwait(false))
                 throw new InvalidDataException("扩展包校验失败");
             token.ThrowIfCancellationRequested();
             File.Move(temp, result, true);
+            progress?.Report(1);
             return result;
         }
         finally { File.Delete(temp); }
@@ -225,8 +260,10 @@ internal sealed class Catalog(string state, string offline, string hostVersion, 
         var minimum = root.TryGetProperty("minApiVersion", out var value) ? value.GetString() : "1.0";
         if (minimum == null || !Regex.IsMatch(minimum, @"\A1\.(0|[1-9][0-9]{0,8})\z") ||
             Version.Parse(minimum) > Version.Parse(hostApi)) return false;
-        var panel = root.TryGetProperty("requires", out var required) && required.ValueKind == JsonValueKind.Array &&
-            required.EnumerateArray().Any(cap => cap.GetString() == "worker.panel");
+        var requires = root.TryGetProperty("requires", out var required)
+            ? required.Deserialize<string[]>(Json) ?? [] : [];
+        if (!Supports(requires, Version.Parse(hostApi))) return false;
+        var panel = requires.Contains("worker.panel");
         var protocol = root.TryGetProperty("worker",out var worker) && worker.ValueKind == JsonValueKind.Object &&
             worker.TryGetProperty("protocol",out _);
         if (panel != protocol || panel && minimum != "1.2") return false;
@@ -234,12 +271,21 @@ internal sealed class Catalog(string state, string offline, string hostVersion, 
                root.TryGetProperty("version", out var version) && version.GetString() == item.Version;
     }
 
-    private static async Task FetchAsync(string url, string path, int limit, CancellationToken token)
+    private async Task FetchAsync(string url, string path, int limit, CancellationToken token, IProgress<double>? progress = null)
     {
         var uri = new Uri(url);
         for (int hop = 0; hop <= 4; hop++)
         {
-            using var reply = await Client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+            using var reply = await Transport.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+            if (uri.Host=="api.github.com" && (reply.StatusCode==HttpStatusCode.TooManyRequests ||
+                reply.StatusCode==HttpStatusCode.Forbidden && reply.Headers.TryGetValues("X-RateLimit-Remaining",out var remaining) && remaining.Contains("0")))
+            {
+                long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                var retry=reply.Headers.RetryAfter?.Delta?.TotalSeconds ?? 120;
+                long resume=reply.Headers.TryGetValues("X-RateLimit-Reset",out var limits) &&
+                    long.TryParse(limits.FirstOrDefault(),out var reset) ? reset : now+(long)retry;
+                Interlocked.Exchange(ref apiResume,Math.Clamp(resume,now+1,now+3600));
+            }
             if (reply.StatusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Redirect or
                 HttpStatusCode.SeeOther or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect)
             {
@@ -252,22 +298,29 @@ internal sealed class Catalog(string state, string offline, string hostVersion, 
             reply.EnsureSuccessStatusCode();
             if (reply.Content.Headers.ContentLength > limit) throw new InvalidDataException("文件过大");
             await using var input = await reply.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
-            await CopyAsync(input, path, limit, token).ConfigureAwait(false);
+            await CopyAsync(input, path, limit, token, reply.Content.Headers.ContentLength, progress).ConfigureAwait(false);
             return;
         }
         throw new InvalidDataException("扩展包重定向过多");
     }
 
-    private static async Task CopyAsync(Stream input, string path, int limit, CancellationToken token)
+    private static async Task CopyAsync(Stream input, string path, int limit, CancellationToken token,
+        long? size, IProgress<double>? progress)
     {
         await using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true);
         byte[] buffer = new byte[81920];
+        int last = 0;
         while (true)
         {
             var count = await input.ReadAsync(buffer, token).ConfigureAwait(false);
             if (count == 0) break;
             if (output.Position + count > limit) throw new InvalidDataException("文件过大");
             await output.WriteAsync(buffer.AsMemory(0, count), token).ConfigureAwait(false);
+            if (progress != null && size > 0)
+            {
+                int percent = (int)Math.Min(99,100L*output.Position/size.Value);
+                if (percent > last) progress.Report((last=percent)/100d);
+            }
         }
     }
 }

@@ -9,6 +9,7 @@
   <ItemGroup>
     <Compile Include="../Readme.cs" Link="Readme.cs" />
     <Compile Include="../Catalog.cs" Link="Catalog.cs" />
+    <Compile Include="../Github.cs" Link="Github.cs" />
     <EmbeddedResource Include="../index.json" LogicalName="GeoMarket.index.json" />
   </ItemGroup>
 </Project>

@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
-    <MarketVersion Condition="'$(MarketVersion)'==''">1.1.0</MarketVersion>
+    <MarketVersion Condition="'$(MarketVersion)'==''">1.2.0</MarketVersion>
     <AssemblyVersion>$(MarketVersion)</AssemblyVersion>
     <FileVersion>$(MarketVersion)</FileVersion>
     <Nullable>enable</Nullable>
@@ -10,7 +10,10 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="tests/**/*.cs" />
+    <EmbeddedResource Include="assets/NOTICE.md" LogicalName="GeoMarket.Notices.md" />
+    <EmbeddedResource Include="assets/LICENSE-MDL2.txt" LogicalName="GeoMarket.Mdl2License.txt" />
     <ProjectReference Include="$(GeoPreviewerRoot)/src/GeoPreviewer.PluginContracts/GeoPreviewer.PluginContracts.csproj" />
     <EmbeddedResource Include="index.json" LogicalName="GeoMarket.index.json" />
+    <EmbeddedResource Include="assets/Monaco.json.gz" LogicalName="GeoMarket.Monaco.json.gz" />
   </ItemGroup>
 </Project>
