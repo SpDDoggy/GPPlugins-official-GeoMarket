@@ -17,7 +17,8 @@ version = json.loads((root / "plugin.json").read_bytes())["version"]
 dest = root / "dist" / version
 dest.mkdir(parents=True, exist_ok=True)
 subprocess.run(["dotnet", "build", root / "GeoMarket.csproj", "-c", "Release",
-                f"-p:GeoPreviewerRoot={args.source.resolve()}"], check=True)
+                f"-p:GeoPreviewerRoot={args.source.resolve()}", "-p:Version=5.0.3",
+                f"-p:MarketVersion={version}"], check=True)
 with tempfile.TemporaryDirectory(dir=dest) as tmp:
     src = Path(tmp) / "src"
     src.mkdir()
@@ -33,6 +34,6 @@ with tempfile.TemporaryDirectory(dir=dest) as tmp:
     name = package.name
     package.replace(dest / name)
 release = dict(id="geo.market", version=version, package=name, sha256=digest,
-               host=dict(minVersion="5.0.0",maxVersionExclusive="6.0.0"), channel="stable")
+               host=dict(minVersion="5.0.3",maxVersionExclusive="6.0.0"), channel="stable")
 (dest / "release.json").write_text(json.dumps(release, indent=2)+"\n",encoding="utf-8")
 (dest / "SHA256SUMS").write_text(f"{digest}  {name}\n", encoding="utf-8")

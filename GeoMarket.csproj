@@ -1,6 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
+    <MarketVersion Condition="'$(MarketVersion)'==''">1.1.0</MarketVersion>
+    <AssemblyVersion>$(MarketVersion)</AssemblyVersion>
+    <FileVersion>$(MarketVersion)</FileVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <GeoPreviewerRoot Condition="'$(GeoPreviewerRoot)'==''">$(MSBuildThisFileDirectory)../GeoPreviewer</GeoPreviewerRoot>

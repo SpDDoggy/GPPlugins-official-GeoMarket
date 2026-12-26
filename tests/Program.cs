@@ -90,4 +90,52 @@ Check(!Allowed(release,"https://release-assets.githubusercontent.com.bad.test/fi
 Check(!Allowed(release,"https://release-assets.githubusercontent.com:1234/file"));
 Check(!Allowed(release,"https://evil@release-assets.githubusercontent.com/file"));
 Check(!Allowed("https://gitee.com/example/raw/main/index.json","https://gitee.com.cn/file"));
+var stable = new Catalog(state, source, "5.0.3", "1.1");
+var preview = new Catalog(state, source, "5.1.0", "1.2");
+var old = n with {Version="1.9",MaxVersionExclusive="5.1"};
+var patch = old with {Version="1.10.0", MinVersion="5.0.3"};
+var next = n with {Version="2.0.0", MinVersion="5.1",MinApiVersion="1.2"};
+var future = next with {Version="3.0", MinVersion="5.2"};
+var mislabeled = next with {Version="4.0", MinVersion="5.0",MinApiVersion="1.3"};
+void Snapshot(params Listing[] history) => File.WriteAllText(path, JsonSerializer.Serialize(
+    new {schemaVersion=1,plugins=new[]{patch},releases=history},JsonSerializerOptions.Web));
+Snapshot(future,patch,mislabeled,next,old);
+Check(stable.Load().Single().Version==patch.Version);
+Check(preview.Load().Single().Version==next.Version);
+Check(!Catalog.Newer(patch,"1.10"));
+Check(!Catalog.Newer(patch,"2.0"));
+Check(Catalog.Newer(patch,"1.9.9"));
+Check(!stable.Compatible(next with {MinVersion="5.0"}));
+Check(!stable.Compatible(next with {MinApiVersion="1.1"}));
+Check(!new Catalog(state,source,"5.1.0","1.1").Compatible(next));
+await Throws<InvalidDataException>(()=>stable.DownloadAsync(next,default));
+await Throws<InvalidDataException>(()=>preview.DownloadAsync(patch,default));
+File.Copy(path,cache,true);
+Snapshot(next);
+Check(stable.Load().Count==0); // no stale cache fallback on an empty compatible set
+Snapshot();
+Check(preview.Load().Count==0);
+Snapshot(old, old with {Version="1.9.0"});
+Check(preview.Load().Single().Version==next.Version); // malformed index falls back to valid cache
+Snapshot(items[1] with {Id=n.Id});
+Check(preview.Load().Single().Version==next.Version);
+File.WriteAllText(path,Text(next));
+Check(stable.Load().Count==0 && preview.Load().Single().Version==next.Version);
+File.Delete(path);
+Check(stable.Load().Single().Version==patch.Version && preview.Load().Single().Version==next.Version);
+
+async Task<Listing> Fixture(string minimum, string[] requires)
+{
+    var file=Path.Combine(source,"hybrid.gpplugin");
+    using (var output=File.Create(file))
+    using (var zip=new ZipArchive(output,ZipArchiveMode.Create))
+    using (var manifest=zip.CreateEntry("plugin.json").Open())
+        JsonSerializer.Serialize(manifest, new {id=n.Id,version=n.Version,apiVersion="1",minApiVersion=minimum,requires});
+    var sha=Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(file)));
+    return n with {Download="hybrid.gpplugin",Sha256=sha};
+}
+var invalidApi=await Fixture("1.2", ["worker.panel"]);
+await Throws<InvalidDataException>(()=>stable.DownloadAsync(invalidApi,default));
+var hiddenPanel=await Fixture("1.0", ["worker.panel"]);
+await Throws<InvalidDataException>(()=>stable.DownloadAsync(hiddenPanel,default));
 Console.WriteLine($"PASS {count} checks; offline packages {items[0].Version}, {items[1].Version}");

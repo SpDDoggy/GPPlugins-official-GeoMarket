@@ -68,7 +68,7 @@ internal sealed partial class MarketWindow
         var desc=Label(doc.Summary,14);
         desc.Foreground=Ink("#3B5575"); desc.LineHeight=22; desc.MaxLines=3; desc.TextTrimming=TextTrimming.CharacterEllipsis;
         intro.Children.Add(desc);
-        var meta=Label(Author(item)+"    ·    v"+item.Version+"    ·    "+item.Id,13);
+        var meta=Label($"{Author(item)}    ·    v{item.Version}    ·    {item.Id}    ·    {item.MinVersion} ≤ GP < {item.MaxVersionExclusive}    ·    API ≥ {item.MinApiVersion}",13);
         meta.Foreground=Ink("#647A94");
         intro.Children.Add(meta);
         layout.Children.Add(intro);

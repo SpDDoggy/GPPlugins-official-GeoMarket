@@ -6,12 +6,10 @@ namespace GeoMarket;
 internal sealed class Waterfall : Panel
 {
     const double Gap=16;
+    internal bool SingleColumn { get; set; }
     double Layout(double width,bool measure)
     {
-        var columns=Math.Clamp((int)((width+Gap)/300),1,4);
-        // Keep the two default columns when the dialog is resized to its minimum.
-        if(width>=540 && columns<2) columns=2;
-        columns=Math.Min(columns,Math.Max(2,Children.Count));
+        var columns=SingleColumn ? 1 : Math.Clamp((int)((width+Gap)/280),1,Math.Clamp(Children.Count,2,4));
         var span=Math.Max(0,(width+Gap)/columns-Gap);
         var heights=new double[columns];
         foreach(var child in Children)

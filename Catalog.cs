@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
@@ -14,11 +15,12 @@ namespace GeoMarket;
 
 internal sealed record Listing(string Id, string Name, string Version, string Description, string Category,
     string Repository, bool Official, string Download, string Sha256, string MinVersion,
-    string MaxVersionExclusive, string Readme, string[] Tags, string? Author = null);
+    string MaxVersionExclusive, string Readme, string[] Tags, string? Author = null,
+    string MinApiVersion = "1.0");
 
-internal sealed class Catalog(string state, string offline, string hostVersion)
+internal sealed class Catalog(string state, string offline, string hostVersion, string hostApi = "1.1")
 {
-    private sealed record Index(int SchemaVersion, Listing[] Plugins);
+    private sealed record Index(int SchemaVersion, Listing[] Plugins, Listing[]? Releases = null);
     private const int IndexLimit = 16 * 1024 * 1024;
     private const int PackageLimit = 1024 * 1024 * 1024;
     private const string GitHub = "https://raw.githubusercontent.com/SpDDoggy/GeoPreviewer-PluginRegistry/main/catalog/index.json";
@@ -60,7 +62,7 @@ internal sealed class Catalog(string state, string offline, string hostVersion)
         return Parse(bundled);
     }
 
-    private static Listing[] Parse(Stream input)
+    private Listing[] Parse(Stream input)
     {
         if (input.Length > IndexLimit) throw new InvalidDataException("扩展目录过大");
         var index = JsonSerializer.Deserialize<Index>(input, Json);
@@ -72,7 +74,22 @@ internal sealed class Catalog(string state, string offline, string hostVersion)
             Validate(item);
             if (!ids.Add(item.Id)) throw new InvalidDataException("扩展目录 ID 重复");
         }
-        return index.Plugins;
+        // Old clients see one ID in plugins. New clients select from the complete
+        // release set, including when the same cache is shared across installations.
+        var selected = new Dictionary<string, Listing>(StringComparer.Ordinal);
+        var versions = new HashSet<(string, Version)>();
+        var repositories = index.Plugins.ToDictionary(p => p.Id, p => p.Repository);
+        foreach (var item in index.Releases ?? index.Plugins)
+        {
+            Validate(item);
+            if (!versions.Add((item.Id, Normalize(Version.Parse(item.Version)))) ||
+                repositories.TryGetValue(item.Id, out var repo) && item.Repository != repo)
+                throw new InvalidDataException("扩展版本重复或来源不一致");
+            repositories[item.Id] = item.Repository;
+            if (Compatible(item) && (!selected.TryGetValue(item.Id, out var prior) || Newer(item, prior.Version)))
+                selected[item.Id] = item;
+        }
+        return selected.Values.ToArray();
     }
 
     private static void Validate(Listing item)
@@ -81,6 +98,7 @@ internal sealed class Catalog(string state, string offline, string hostVersion)
             !Regex.IsMatch(item.Id, @"\A[a-z][a-z0-9_-]*(?:\.[a-z0-9_-]+)*\z") ||
             string.IsNullOrWhiteSpace(item.Name) || string.IsNullOrWhiteSpace(item.Category) ||
             item.Description is null || item.Readme is null || item.Tags is null || Array.Exists(item.Tags, t => t is null) ||
+            !Regex.IsMatch(item.MinApiVersion ?? "", @"\A1\.(0|[1-9][0-9]{0,8})\z") ||
             !Version.TryParse(item.Version, out _) || !Version.TryParse(item.MinVersion, out var min) ||
             !Version.TryParse(item.MaxVersionExclusive, out var max) || Normalize(min) >= Normalize(max) ||
             !Regex.IsMatch(item.Sha256 ?? "", @"\A[0-9a-fA-F]{64}\z"))
@@ -107,8 +125,18 @@ internal sealed class Catalog(string state, string offline, string hostVersion)
     private static Version Normalize(Version v) =>
         new(v.Major, v.Minor, Math.Max(v.Build, 0), Math.Max(v.Revision, 0));
 
+    public static bool Newer(Listing item, string installed) =>
+        Version.TryParse(installed, out var current) &&
+        Normalize(Version.Parse(item.Version)) > Normalize(current);
+
+    public static bool AtLeast(Listing item, string installed) =>
+        Version.TryParse(installed, out var current) &&
+        Normalize(Version.Parse(item.Version)) >= Normalize(current);
+
     public bool Compatible(Listing item) =>
         Version.TryParse(hostVersion, out var host) &&
+        Version.TryParse(hostApi, out var api) && Version.TryParse(item.MinApiVersion, out var required) &&
+        required.Major == api.Major && required <= api &&
         Version.TryParse(item.MinVersion, out var min) &&
         Version.TryParse(item.MaxVersionExclusive, out var max) &&
         Normalize(min) <= Normalize(host) && Normalize(host) < Normalize(max);
@@ -143,6 +171,7 @@ internal sealed class Catalog(string state, string offline, string hostVersion)
     {
         token.ThrowIfCancellationRequested();
         Validate(item);
+        if (!Compatible(item)) throw new InvalidDataException("扩展版本与当前宿主不兼容");
         var file = Path.GetFileName(item.Download);
         var directory = Path.Combine(state, "packages", item.Sha256.ToUpperInvariant());
         var result = Path.Combine(directory, file);
@@ -176,8 +205,9 @@ internal sealed class Catalog(string state, string offline, string hostVersion)
         finally { File.Delete(temp); }
     }
 
-    private static async Task<bool> VerifyAsync(string path, Listing item, CancellationToken token)
+    internal async Task<bool> VerifyAsync(string path, Listing item, CancellationToken token)
     {
+        if (!Compatible(item)) return false;
         if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return false;
         await using var file = File.OpenRead(path);
         if (file.Length > PackageLimit) return false;
@@ -186,10 +216,20 @@ internal sealed class Catalog(string state, string offline, string hostVersion)
         file.Position = 0;
         using var archive = new ZipArchive(file);
         var manifest = archive.GetEntry("plugin.json");
+        if (archive.Entries.Count(entry => entry.FullName == "plugin.json") != 1) return false;
         if (manifest is null || manifest.Length > 1024 * 1024) return false;
         using var input = manifest.Open();
-        using var json = await JsonDocument.ParseAsync(input, cancellationToken: token).ConfigureAwait(false);
+        using var json = await JsonDocument.ParseAsync(input, new JsonDocumentOptions { AllowDuplicateProperties = false }, token).ConfigureAwait(false);
         var root = json.RootElement;
+        if (!root.TryGetProperty("apiVersion", out var api) || api.GetString() != "1") return false;
+        var minimum = root.TryGetProperty("minApiVersion", out var value) ? value.GetString() : "1.0";
+        if (minimum == null || !Regex.IsMatch(minimum, @"\A1\.(0|[1-9][0-9]{0,8})\z") ||
+            Version.Parse(minimum) > Version.Parse(hostApi)) return false;
+        var panel = root.TryGetProperty("requires", out var required) && required.ValueKind == JsonValueKind.Array &&
+            required.EnumerateArray().Any(cap => cap.GetString() == "worker.panel");
+        var protocol = root.TryGetProperty("worker",out var worker) && worker.ValueKind == JsonValueKind.Object &&
+            worker.TryGetProperty("protocol",out _);
+        if (panel != protocol || panel && minimum != "1.2") return false;
         return root.TryGetProperty("id", out var id) && id.GetString() == item.Id &&
                root.TryGetProperty("version", out var version) && version.GetString() == item.Version;
     }
