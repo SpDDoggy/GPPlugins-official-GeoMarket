@@ -44,7 +44,7 @@ internal sealed partial class MarketWindow
         selected=id;
         Highlight();
         var item=entry.Item;
-        details=item==null?null:documents.GetValueOrDefault(item.Sha256);
+        details=item==null?null:documents.GetValueOrDefault(item.DetailSha256??item.Sha256);
         loading=item!=null&&(details==null||reload);
         RenderDetail();
         if(loading&&item!=null)
@@ -59,7 +59,7 @@ internal sealed partial class MarketWindow
         {
             var data=await Task.Run(()=>catalog.DetailsAsync(item,token,refresh),token);
             if(token.IsCancellationRequested||closed)return;
-            documents[item.Sha256]=details=data;
+            documents[item.DetailSha256??item.Sha256]=details=data;
             loading=false;
             RenderDetail(true);
         }
@@ -86,11 +86,11 @@ internal sealed partial class MarketWindow
     {
         var text=refreshing?T("同步中","Syncing","Synchronisation","Синхронизация"):
             catalog.OfflineOnly||catalog.HasOfflineIndex?T("离线","Offline","Hors ligne","Автономно"):
-            loading?LoadingText:catalog.ApiLimited?T("API 限流","API limited","API limitée","Лимит API"):
-            details?.Cached==true||refreshFailed?T("缓存","Cached","Cache","Кэш"):
-            details!=null?T("已同步","Synced","Synchronisé","Синхронизировано"):T("本地","Local","Local","Локально");
-        sync.Content=sourceName+"   "+text;
-        sync.Foreground=details?.Cached==false&&!catalog.ApiLimited&&!refreshFailed&&!refreshing&&!loading?Brush("SuccessBrush","#107C10"):Subtle;
+            loading?LoadingText:refreshFailed?T("离线缓存","Cached","Cache","Кэш"):
+            catalog.UpdatedAt is {} stamp?T("更新于","Updated","Actualisé","Обновлено")+" "+stamp.ToLocalTime().ToString("HH:mm"):
+            T("本地","Local","Local","Локально");
+        sync.Content=text;
+        sync.Foreground=Subtle;
     }
     void RenderDetail(bool preserve=false)
     {

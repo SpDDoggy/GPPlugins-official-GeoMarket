@@ -16,13 +16,19 @@ namespace GeoMarket;
 internal sealed record Listing(string Id, string Name, string Version, string Description, string Category,
     string Repository, bool Official, string Download, string Sha256, string MinVersion,
     string MaxVersionExclusive, string Readme, string[] Tags, string? Author = null,
-    string MinApiVersion = "1.0", string[]? Requires = null);
+    string MinApiVersion = "1.0", string[]? Requires = null, string? DetailSha256 = null,
+    long? PackageBytes = null, string? Runtime = null, string[]? Permissions = null, DateTimeOffset? Published = null);
 
 internal sealed partial class Catalog(string state, string offline, string hostVersion, string hostApi = "1.1")
 {
-    private sealed record Index(int SchemaVersion, Listing[] Plugins, Listing[]? Releases = null);
-    private sealed record Snapshot(bool Offline, Dictionary<string, Listing[]> Versions);
-    private volatile Snapshot snapshot = new(false,new());
+    private sealed record RepoMeta(string Repository, int? Stars, RepoRelease[]? Other);
+    private sealed record Index(int SchemaVersion, Listing[] Plugins, Listing[]? Releases = null,
+        Dictionary<string,RepoMeta>? Repositories=null, DateTimeOffset? GeneratedAt=null);
+    private sealed record Snapshot(bool Offline, Dictionary<string, Listing[]> Versions,
+        Dictionary<string,RepoMeta> Metadata, DateTimeOffset? Generated);
+    private volatile Snapshot snapshot = new(false,new(),new(),null);
+    public DateTimeOffset? GeneratedAt=>snapshot.Generated;
+    public DateTimeOffset? UpdatedAt {get;private set;}
     public bool HasOfflineIndex => snapshot.Offline;
     public bool OfflineOnly { get; set; }
     internal HttpClient Transport { get; init; } = Client;
@@ -69,7 +75,9 @@ internal sealed partial class Catalog(string state, string offline, string hostV
             try
             {
                 using var input = File.OpenRead(path);
-                return Publish(Parse(input), path != Cache);
+                var index=Parse(input);
+                UpdatedAt=File.GetLastWriteTimeUtc(path);
+                return Publish(index, path != Cache);
             }
             catch (Exception e) when (e is IOException or JsonException or InvalidDataException or UnauthorizedAccessException)
             {
@@ -78,6 +86,7 @@ internal sealed partial class Catalog(string state, string offline, string hostV
         }
         using var bundled = typeof(Catalog).Assembly.GetManifestResourceStream("GeoMarket.index.json")
             ?? throw new InvalidDataException("缺少内置扩展目录");
+        UpdatedAt=null;
         return Publish(Parse(bundled),false);
     }
 
@@ -105,15 +114,24 @@ internal sealed partial class Catalog(string state, string offline, string hostV
                 throw new InvalidDataException("扩展版本重复或来源不一致");
             repositories[item.Id] = item.Repository;
         }
+        foreach(var (id,meta) in index.Repositories??[])
+            if (meta==null || !repositories.TryGetValue(id,out var repo) || meta.Repository!=repo ||
+                meta.Stars<0 || meta.Other is {Length:>100} ||
+                meta.Other?.Any(r=>r==null||!Version.TryParse(r.Version,out _))==true)
+                throw new InvalidDataException("扩展仓库元数据无效");
         return index;
     }
 
     private Listing[] Publish(Index index,bool local)
     {
-        var byId = (index.Releases ?? index.Plugins).GroupBy(p => p.Id)
+        var inline=index.Plugins.ToDictionary(p=>p.Id);
+        var byId = (index.Releases ?? index.Plugins).Select(p=>
+            p.Readme.Length==0 && inline.TryGetValue(p.Id,out var original) && original.Version==p.Version &&
+            original.Sha256==p.Sha256 && original.Repository==p.Repository ? p with {Readme=original.Readme} : p)
+            .GroupBy(p => p.Id)
             .ToDictionary(g => g.Key, g => g.OrderByDescending(p => Normalize(Version.Parse(p.Version))).ToArray());
         var selected = byId.Values.Select(group => group.FirstOrDefault(Compatible)).OfType<Listing>().ToArray();
-        snapshot = new(local, byId);
+        snapshot = new(local, byId,index.Repositories??new(),index.GeneratedAt);
         return selected;
     }
 
@@ -124,6 +142,11 @@ internal sealed partial class Catalog(string state, string offline, string hostV
             string.IsNullOrWhiteSpace(item.Name) || string.IsNullOrWhiteSpace(item.Category) ||
             item.Description is null || item.Readme is null || item.Tags is null || Array.Exists(item.Tags, t => t is null) ||
             item.Requires is { Length: > 256 } || item.Requires?.Any(s => string.IsNullOrWhiteSpace(s) || s.Length>96)==true ||
+            item.Permissions is {Length:>256} || item.Permissions?.Any(p=>string.IsNullOrWhiteSpace(p)||p.Length>96)==true ||
+            item.PackageBytes is <1 or >PackageLimit ||
+            item.DetailSha256!=null && (!Regex.IsMatch(item.DetailSha256,@"\A[0-9a-f]{64}\z") ||
+                item.PackageBytes==null || item.Permissions==null || item.Requires==null ||
+                item.Runtime is not (".NET" or ".NET + Worker" or "Worker" or "Python Worker" or "JSON")) ||
             !Regex.IsMatch(item.MinApiVersion ?? "", @"\A1\.(0|[1-9][0-9]{0,8})\z") ||
             !Version.TryParse(item.Version, out _) || !Version.TryParse(item.MinVersion, out var min) ||
             !Version.TryParse(item.MaxVersionExclusive, out var max) || Normalize(min) >= Normalize(max) ||
@@ -192,6 +215,7 @@ internal sealed partial class Catalog(string state, string offline, string hostV
             await File.WriteAllBytesAsync(temp,encoded,timeout.Token).ConfigureAwait(false);
             timeout.Token.ThrowIfCancellationRequested();
             File.Move(temp, Cache, true);
+            UpdatedAt=DateTimeOffset.UtcNow;
             return Publish(index,false);
         }
         finally { File.Delete(temp); }
@@ -277,15 +301,6 @@ internal sealed partial class Catalog(string state, string offline, string hostV
         for (int hop = 0; hop <= 4; hop++)
         {
             using var reply = await Transport.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
-            if (uri.Host=="api.github.com" && (reply.StatusCode==HttpStatusCode.TooManyRequests ||
-                reply.StatusCode==HttpStatusCode.Forbidden && reply.Headers.TryGetValues("X-RateLimit-Remaining",out var remaining) && remaining.Contains("0")))
-            {
-                long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-                var retry=reply.Headers.RetryAfter?.Delta?.TotalSeconds ?? 120;
-                long resume=reply.Headers.TryGetValues("X-RateLimit-Reset",out var limits) &&
-                    long.TryParse(limits.FirstOrDefault(),out var reset) ? reset : now+(long)retry;
-                Interlocked.Exchange(ref apiResume,Math.Clamp(resume,now+1,now+3600));
-            }
             if (reply.StatusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Redirect or
                 HttpStatusCode.SeeOther or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect)
             {

@@ -173,16 +173,6 @@ fake.Respond = uri =>
     if(uri.AbsoluteUri==raw+"2.0/README.md")return fake.Text("# 2.0\n\n![Demo](docs/real.gif)");
     if(uri.AbsoluteUri==raw+"2.0/CHANGELOG.md")return fake.Text("# Notes\n\n## 2.0\nNew");
     if(uri.AbsoluteUri==raw+"2.0/docs/real.gif")return fake.Text("GIF89a");
-    if(uri.AbsolutePath.EndsWith("/releases"))
-    {
-        object Tag(string version,bool draft=false,bool prerelease=false)=>new
-        {
-            tag_name="v"+version,draft,prerelease,published_at="2026-12-02T17:20:34Z",body="Notes for "+version,
-            assets=new[]{new{name="Network.gpplugin",size=32768,digest="sha256:"+n.Sha256,browser_download_url=current.Download}}
-        };
-        return fake.Text(JsonSerializer.Serialize(new[]{Tag("2.10"),Tag("2.0"),Tag("4.1",true),Tag("4.2",false,true)}));
-    }
-    if(uri.Host=="api.github.com")return fake.Text("{\"stargazers_count\":12}");
     return fake.Text("bad content");
 };
 using var client=new HttpClient(fake);
@@ -198,9 +188,9 @@ var savedIndex=JsonDocument.Parse(File.ReadAllText(Path.Combine(remote,"catalog.
 Check(savedIndex.RootElement.GetProperty("plugins").EnumerateArray().Single().GetProperty("version").GetString()=="1.10");
 var selected=modern.Load().Single();
 var details=await modern.DetailsAsync(selected,default);
-Check(!details.Cached && details.Compatible && details.Runtime==".NET + Worker"&&details.MinApiVersion=="1.2");
-Check(details.Stars==12 && details.Readme.StartsWith("# 2.0") && details.Changelog.Contains("New"));
-Check(details.Releases.Length==2 && details.Published?.Year==2026 && details.Size==32768);
+Check(details.Compatible && details.Runtime==".NET + Worker"&&details.MinApiVersion=="1.2");
+Check(details.Stars==null && details.Readme==selected.Readme && details.Changelog.Contains("New"));
+Check(details.Releases.Length==0 && details.Published==null && details.Size==null);
 Check(details.Permissions.Contains("worker.run") && details.Requires.Contains("worker.panel"));
 var before=fake.Count;
 Check((await modern.DetailsAsync(selected,default)).Cached && fake.Count==before);
@@ -224,23 +214,76 @@ File.WriteAllText(path,Text(n));
 Check(legacy.Load().Single().Version==n.Version && legacy.HasOfflineIndex);
 var offlineDetails=await legacy.DetailsAsync(n,default);
 Check(offlineDetails.Cached && offlineDetails.Readme==n.Readme && fake.Count==before);
-var throttled = new GitHubHandler();
-int apiCalls=0;
-throttled.Respond=uri=>{
-    if(uri.Host!="api.github.com")return throttled.Text("# Available");
-    Interlocked.Increment(ref apiCalls);
-    var response=new HttpResponseMessage(System.Net.HttpStatusCode.Forbidden);
-    response.Headers.Add("X-RateLimit-Remaining","0");
-    response.Headers.Add("X-RateLimit-Reset",(DateTimeOffset.UtcNow.ToUnixTimeSeconds()+120).ToString());
-    return response;
+// A normal refresh, a forced refresh and switching host versions should only
+// fetch the index and previously unseen immutable shards.
+var document = JsonSerializer.SerializeToUtf8Bytes(new {id=n.Id,version="2.0",repository=n.Repository,sha256=n.Sha256,
+    readme="# 2.0\n\n![Map](docs/real.gif)",changelog="# Notes\n\n## 2.0\nNew",body="Published notes"});
+var key=Convert.ToHexString(SHA256.HashData(document)).ToLowerInvariant();
+var approved=current with { DetailSha256=key, PackageBytes=32768, Runtime=".NET + Worker",
+    MinApiVersion="1.2",Requires=["worker.panel"],Permissions=["managed.run","worker.run"],
+    Published=DateTimeOffset.Parse("2026-12-02T17:20:34Z"),Readme="" };
+var pinnedOld=previous with {DetailSha256=new string('e',64),Requires=[],Permissions=[],Runtime="JSON",PackageBytes=500};
+var manifest=JsonSerializer.Serialize(new {schemaVersion=1,plugins=new[]{pinnedOld},releases=new[]{approved,pinnedOld},
+    repositories=new Dictionary<string,object>{{n.Id,new {repository=n.Repository,stars=12,
+    other=new[]{new{version="2.10",published="2026-12-03T17:20:34Z"}}}}}},JsonSerializerOptions.Web);
+var mirror=new GitHubHandler();
+using var staticClient=new HttpClient(mirror);
+var shared=Path.Combine(root,"mirror");
+var store=new Catalog(shared,Path.Combine(root,"missing"),"5.1","1.2"){Transport=staticClient};
+mirror.Respond=uri=>{
+    if(uri.AbsolutePath.EndsWith("/catalog/index.json"))return mirror.Text(manifest);
+    if(uri.AbsolutePath.EndsWith("/catalog/details/"+key+".json"))return new HttpResponseMessage{Content=new ByteArrayContent(document)};
+    throw new Exception("Unexpected network request: "+uri);
 };
-using var limitedClient=new HttpClient(throttled);
-var limited=new Catalog(remote,source,"5.1.0","1.2"){Transport=limitedClient};
-await limited.DetailsAsync(selected,default,true);
-var firstCalls=apiCalls;
-var retried=await limited.DetailsAsync(selected,default,true);
-Check(limited.ApiLimited&&firstCalls>0&&apiCalls==firstCalls);
-Check(retried.Stars==12&&retried.Readme=="# Available"&&retried.Releases.Length>0);
+var newest=(await store.RefreshAsync(default)).Single();
+Check(mirror.Count==1&&newest.Version=="2.0");
+var fetched=await store.DetailsAsync(newest,default);
+Check(fetched.Compatible&&!fetched.Cached&&fetched.Stars==12&&fetched.Releases.Length==2);
+Check(fetched.Readme.StartsWith("# 2.0")&&fetched.Changelog.EndsWith("New")&&fetched.Size==32768);
+Check(fetched.Releases.Single(r=>r.Version=="2.0").Body=="Published notes");
+Check(fetched.Permissions.Contains("worker.run")&&fetched.Runtime==".NET + Worker");
+Check((await store.DetailsAsync(newest,default,true)).Cached && mirror.Count==2);
+var repeated=(await store.RefreshAsync(default)).Single();
+Check((await store.DetailsAsync(repeated,default)).Stars==12&&mirror.Count==3);
+Check(new Catalog(shared,source+"2","5.0.3").Load().Single().Version=="1.10");
+Check(!store.Compatible(approved with {Requires=["unknown.rule"]}));
+Check(new Catalog(shared,source+"2","5.0.3").Load().Single().Readme==previous.Readme);
+await Throws<OperationCanceledException>(()=>store.DetailsAsync(approved,new CancellationToken(true)));
+var badClient=new GitHubHandler {Respond=_=>new HttpResponseMessage{Content=new ByteArrayContent("wrong"u8.ToArray())}};
+using var badHttp=new HttpClient(badClient);
+var corrupt=new Catalog(shared+"-bad",source,"5.1","1.2"){Transport=badHttp};
+var invalidDoc=await corrupt.DetailsAsync(approved,default);
+Check(invalidDoc.Readme==approved.Description && invalidDoc.Changelog=="");
+Check(!Directory.EnumerateFiles(shared+"-bad","*",SearchOption.AllDirectories).Any());
+Check(fake.ApiCalls==0&&mirror.ApiCalls==0&&badClient.ApiCalls==0);
+if(Array.IndexOf(args,"--snapshot") is int at && at>=0)
+{
+    var folder=args[at+1];
+    foreach(var host in new[]{"5.0.3","5.1.0"})
+    {
+        var simulation=new GitHubHandler();
+        using var transport=new HttpClient(simulation);
+        simulation.Respond=uri=>{
+            var leaf=uri.AbsolutePath.Split("/catalog/").Last();
+            if(!leaf.EndsWith(".json")||leaf.Contains(".."))throw new Exception("Not a static request");
+            Console.WriteLine($"{host} GET {uri}");
+            return new HttpResponseMessage{Content=new ByteArrayContent(File.ReadAllBytes(Path.Combine(folder,leaf)))};
+        };
+        var app=new Catalog(Path.Combine(root,"simulate-"+host),source+"2",host,host=="5.0.3"?"1.1":"1.2"){Transport=transport};
+        var rows=await app.RefreshAsync(default);
+        Check(rows.Count>0);
+        foreach(var row in rows)
+        {
+            var meta=await app.DetailsAsync(row,default);
+            Check(meta.Compatible && meta.Readme.Length>0 && meta.Size>0 && meta.Permissions.Length>0);
+            Console.WriteLine($"{row.Id} v{row.Version} stars={meta.Stars} date={meta.Published:yyyy-MM-dd} README={meta.Readme.Length} permissions={meta.Permissions.Length}");
+        }
+        await app.RefreshAsync(default);
+        Check(simulation.ApiCalls==0&&simulation.Count==rows.Count+2);
+        Console.WriteLine($"{host} snapshot {rows.Count} entries, REST requests: {simulation.ApiCalls}");
+    }
+}
+
 if(args.Contains("--live"))
 {
     var online = new Catalog(Path.Combine(root,"public"), Path.Combine(root,"none"), "5.1.0","1.2");
@@ -250,7 +293,7 @@ if(args.Contains("--live"))
     {
         var live=await online.DetailsAsync(row,default);
         Console.WriteLine($"{row.Id} {row.Version} API {live.MinApiVersion} stars={live.Stars} releases={live.Releases.Length} {live.Published:yyyy-MM-dd} cached={live.Cached} readme={live.Readme.Length}");
-        Check(live.Compatible && !live.Cached && live.Readme.Length>0 && live.Releases.Any(v=>v.Version==row.Version));
+        Check(live.Compatible && live.Readme.Length>0);
         if(row.Id=="geo.spatial")
         {
             var image=await online.MediaAsync(new Uri("https://raw.githubusercontent.com/SpDDoggy/GPPlugins-official-SpatialAnalysis/v"+row.Version+"/docs/toolbox-star.png"),default);
@@ -269,12 +312,13 @@ sealed class ProgressLog : IProgress<double>
 }
 sealed class GitHubHandler : HttpMessageHandler
 {
-    public int Count;
+    public int Count,ApiCalls;
     public Func<Uri,HttpResponseMessage> Respond = _=>throw new NotImplementedException();
     public HttpResponseMessage Text(string text)=>new(){ Content=new StringContent(text) };
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
     {
         Interlocked.Increment(ref Count);
+        if(request.RequestUri!.Host=="api.github.com"){Interlocked.Increment(ref ApiCalls);throw new Exception("REST request");}
         return Task.FromResult(Respond(request.RequestUri!));
     }
 }

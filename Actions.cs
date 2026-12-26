@@ -34,7 +34,7 @@ internal sealed partial class MarketWindow
             var next=await Task.Run(()=>catalog.RefreshAsync(token),token);
             if(closed)return;
             items=next;
-            if(explicitRefresh)documents.Clear();
+            documents.Clear();
             Reconcile(reload:explicitRefresh);
         }
         catch(OperationCanceledException) when(!closed){refreshFailed=true;status.Text=T("刷新超时","Refresh timed out","Délai dépassé","Время ожидания истекло");}
@@ -97,7 +97,7 @@ internal sealed partial class MarketWindow
     async Task Acquire(Listing item,bool downloadOnly,bool rollback=false)
     {
         if(transfer!=null||closed)return;
-        if(!catalog.Compatible(item)||documents.GetValueOrDefault(item.Sha256)?.Compatible==false)
+        if(!catalog.Compatible(item)||documents.GetValueOrDefault(item.DetailSha256??item.Sha256)?.Compatible==false)
             throw new InvalidDataException(Incompatible);
         if(rollback&&!await Confirm(T("回退","Roll back","Rétablir","Откатить"),item.Name+"  v"+item.Version))return;
         using var cancel=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
@@ -125,7 +125,7 @@ internal sealed partial class MarketWindow
             }
             token.ThrowIfCancellationRequested();
             if(!catalog.Versions(item.Id).Any(v=>v.Sha256==item.Sha256&&v.Version==item.Version&&catalog.Compatible(v))
-                ||documents.GetValueOrDefault(item.Sha256)?.Compatible==false)throw new InvalidDataException(Incompatible);
+                ||documents.GetValueOrDefault(item.DetailSha256??item.Sha256)?.Compatible==false)throw new InvalidDataException(Incompatible);
             if(downloadOnly)
             {
                 var dest=(await StorageProvider.SaveFilePickerAsync(new(){SuggestedFileName=Path.GetFileName(path),
@@ -203,7 +203,9 @@ internal sealed partial class MarketWindow
         var dialog=new Window {Title=T("数据来源","Sources","Sources","Источники"),Width=498,SizeToContent=SizeToContent.Height};
         var area=new StackPanel {Margin=new Thickness(22),Spacing=14};
         area.Children.Add(Field("GeoPreviewer",host.HostVersion+"     API "+hostApi));
-        area.Children.Add(Field(T("目录","Catalog","Catalogue","Каталог"),sync.Content?.ToString()??sourceName));
+        area.Children.Add(Field(T("目录","Catalog","Catalogue","Каталог"),sourceName+"    "+sync.Content));
+        if(catalog.GeneratedAt is {} generated)
+            area.Children.Add(Field(T("目录生成","Generated","Généré","Создано"),generated.ToLocalTime().ToString("yyyy-MM-dd HH:mm")));
         if(Current?.Item is {} item)
         {
             area.Children.Add(Field(T("仓库","Repository","Dépôt","Репозиторий"),new Uri(item.Repository).AbsolutePath));

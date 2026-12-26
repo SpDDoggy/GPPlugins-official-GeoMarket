@@ -20,7 +20,7 @@
 
 ## 版本兼容
 
-GeoMarket 1.2.0 支持 GP 5.0.3 和 5.1。超市版本号和插件 API 版本号相互独立。
+GeoMarket 1.2.1 支持 GP 5.0.3 和 5.1。超市版本号和插件 API 版本号相互独立。
 
 - GP 5.0.3 支持插件 API 1.1。支持独立面板计算进程的 GP 5.1 支持 API 1.2。
 - 目录按当前宿主版本、最低 API 和必需能力选择兼容版本。宿主范围包含下限，不含上限。
@@ -30,9 +30,9 @@ GeoMarket 1.2.0 支持 GP 5.0.3 和 5.1。超市版本号和插件 API 版本号
 
 ## 联网与离线
 
-打开超市时先显示本地目录。联网刷新使用[扩展目录](https://github.com/SpDDoggy/GeoPreviewer-PluginRegistry)。GitHub API 限流时优先使用本机缓存，首次访问时可能没有 Star 数量、发布日期或完整 Release 记录。
+打开超市时先显示本地目录。联网刷新使用[扩展目录](https://github.com/SpDDoggy/GeoPreviewer-PluginRegistry)。正常浏览只读取静态文件，无需 GitHub 登录或访问令牌。点击状态栏的更新时间可查看目录生成时间。Star 和发布记录随目录同步，旧目录缺失的数据会留空。用户主动确认 GitHub Star 后的写入操作独立于浏览。
 
-点击设置可以选择目录源或「仅使用离线缓存」。完整离线分发可将 index.json 和对应的 .gpplugin 放入安装目录的 resources/market。加载优先级依次为离线目录、缓存、内置目录。
+点击设置可以选择目录源或「仅使用离线缓存」。完整离线分发可将 index.json、details 子目录和对应的 .gpplugin 一起放入安装目录的 resources/market。图片与 GIF 另用本机缓存。加载优先级依次为离线目录、缓存、内置目录。
 
 ## 开发
 
@@ -45,6 +45,6 @@ python build.py --source ../GeoPreviewer --host <GeoPreviewer.Mcp.exe>
 dotnet run --project tests/CatalogTests.csproj -- ../GeoPreviewer-PluginRegistry/offline
 ~~~
 
-输出目录为 dist/1.2.0。集成到 GP 5.1 时，将核验过的 GeoMarket-1.2.0.gpplugin 复制到 src/GeoPreviewer/Plugins/GeoMarket.gpplugin 再编译。GP 5.0.3 可直接安装独立插件包。
+输出目录为 dist/1.2.1。集成到 GP 5.1 时，将核验过的 GeoMarket-1.2.1.gpplugin 复制到 src/GeoPreviewer/Plugins/GeoMarket.gpplugin 再编译。GP 5.0.3 可直接安装独立插件包。测试命令可追加 --snapshot 和已生成的 catalog 目录以验证静态传输，追加 --live 以读取已发布的目录。
 
 [插件注册规范](https://github.com/SpDDoggy/GeoPreviewer-PluginRegistry)　[更新记录](CHANGELOG.md)　[图标和数据来源](assets/NOTICE.md)

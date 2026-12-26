@@ -1,13 +1,13 @@
+using System.Text.Json.Serialization;
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 
 namespace GeoMarket;
 
-internal sealed record RepoRelease(string Version, DateTimeOffset Published, string Body);
+internal sealed record RepoRelease(string Version, DateTimeOffset Published, string Body="");
 internal sealed record RepoDetails(string Readme, string Changelog, int? Stars, DateTimeOffset? Published,
     long? Size, string Runtime, string MinApiVersion, string[] Permissions, string[] Requires,
     RepoRelease[] Releases, bool Cached, bool Compatible);
@@ -74,12 +74,6 @@ internal sealed partial class Catalog
         }
     }
 
-    private sealed record Repo([property:JsonPropertyName("stargazers_count")] int? Stars);
-    private sealed record Asset(string Name, long Size, string? Digest, [property:JsonPropertyName("browser_download_url")] string Url);
-    private sealed record Release([property:JsonPropertyName("tag_name")] string Tag,
-        [property:JsonPropertyName("published_at")] DateTimeOffset? Published, string? Body,
-        bool Draft, bool Prerelease, Asset[]? Assets);
-
     private static string Raw(Listing item) => item.Repository.StartsWith("https://github.com/",StringComparison.Ordinal)
         ? "https://raw.githubusercontent.com/"+item.Repository["https://github.com/".Length..]+"/v"+item.Version+"/"
         : item.Repository+"/raw/v"+item.Version+"/";
@@ -94,14 +88,14 @@ internal sealed partial class Catalog
             new ParallelOptions { MaxDegreeOfParallelism = 5, CancellationToken = token }, async (i, ct) =>
         {
             var item = source[i];
-            if (!item.Download.Contains('/') || !item.Repository.StartsWith("https://github.com/",StringComparison.Ordinal))
+            if (item.DetailSha256!=null || !item.Download.Contains('/') || !item.Repository.StartsWith("https://github.com/",StringComparison.Ordinal))
             {
                 projected[i] = item;
                 return;
             }
             var data = await ManifestAsync(item,false,ct).ConfigureAwait(false);
             if (data.Value is { } m && m.Matches(item))
-                projected[i] = item with { MinApiVersion=m.Minimum, Requires=m.Requires??item.Requires };
+                projected[i] = item with { MinApiVersion=m.Minimum, Requires=(item.Requires??[]).Union(m.Requires??[]).ToArray() };
         }).ConfigureAwait(false);
         var rows = projected.OfType<Listing>().ToArray();
         if (rows.Length == 0 && source.Length > 0) throw new InvalidDataException("无法核对扩展清单");
@@ -112,45 +106,96 @@ internal sealed partial class Catalog
             Normalize(Version.Parse(r.MaxVersionExclusive))>v503 && Version.Parse(r.MinApiVersion)<=new Version(1,1)
             && Supports(r.Requires,new Version(1,1))).GroupBy(p=>p.Id)
             .Select(g=>g.MaxBy(x=>Normalize(Version.Parse(x.Version)))!).ToArray();
-        return new Index(1,legacy,rows);
+        var repositories = index.Repositories?.Where(kv=>rows.Any(x=>x.Id==kv.Key))
+            .ToDictionary(kv=>kv.Key,kv=>kv.Value);
+        return new Index(1,legacy,rows,repositories,index.GeneratedAt);
     }
 
     private Task<Result<Manifest>> ManifestAsync(Listing item,bool cacheOnly,CancellationToken token) =>
         ReadAsync(Raw(item)+"plugin.json",1024*1024,Decode<Manifest>,cacheOnly,false,token,item.Sha256);
 
-    public async Task<RepoDetails> DetailsAsync(Listing item, CancellationToken token, bool refresh=false)
+    private sealed record Detail(string Id,string Version,string Repository,string Sha256,string Readme,string Changelog,string Body);
+
+    private async Task<Result<Detail>> ReadDetailAsync(Listing item,CancellationToken token)
+    {
+        var digest=item.DetailSha256!;
+        var relative="details/"+digest+".json";
+        Detail DecodeDetail(byte[] bytes)
+        {
+            if(!Convert.ToHexString(SHA256.HashData(bytes)).Equals(digest,StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("扩展详情摘要不一致");
+            var value=Decode<Detail>(bytes);
+            if(value.Id!=item.Id || value.Version!=item.Version || value.Repository!=item.Repository ||
+               value.Sha256!=item.Sha256 || value.Readme==null || value.Changelog==null || value.Body==null)
+                throw new InvalidDataException("扩展详情与索引不匹配");
+            return value;
+        }
+        if(HasOfflineIndex)
+        {
+            var file=new FileInfo(Path.Combine(offline,relative));
+            if(!file.Exists || file.Length>2*1024*1024 || file.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                return new(null,true);
+            return new(DecodeDetail(await File.ReadAllBytesAsync(file.FullName,token).ConfigureAwait(false)),true);
+        }
+        // Paths are constructed from the selected registry and a validated digest.
+        // A new version of the document has a different URL. Reuse verified bytes indefinitely.
+        var url=new Uri(new Uri(Source=="gitee"?Gitee:GitHub),relative);
+        return await ReadAsync(url.AbsoluteUri,2*1024*1024,DecodeDetail,OfflineOnly,false,token,immutable:true)
+            .ConfigureAwait(false);
+    }
+
+    public async Task<RepoDetails> DetailsAsync(Listing item,CancellationToken token,bool refresh=false)
     {
         token.ThrowIfCancellationRequested();
         Validate(item);
-        var cacheOnly = OfflineOnly || HasOfflineIndex;
-        var raw = Raw(item);
-        var manifest = ManifestAsync(item,cacheOnly,token);
-        var readme = ReadAsync(raw+"README.md",524288,Text,cacheOnly,refresh,token);
-        var changelog = ReadAsync(raw+"CHANGELOG.md",524288,Text,cacheOnly,refresh,token);
-        var github = item.Repository.StartsWith("https://github.com/",StringComparison.Ordinal);
-        var api = "https://api.github.com/repos/"+new Uri(item.Repository).AbsolutePath.TrimStart('/');
-        var info = github ? ReadAsync(api,1048576,Decode<Repo>,cacheOnly,refresh,token)
-            : Task.FromResult(new Result<Repo>(null,true));
-        var releases = github ? ReadAsync(api+"/releases?per_page=100",4194304,Decode<Release[]>,cacheOnly,refresh,token)
-            : Task.FromResult(new Result<Release[]>(null,true));
-        await Task.WhenAll(manifest,readme,changelog,info,releases).ConfigureAwait(false);
-        token.ThrowIfCancellationRequested();
-        var m=manifest.Result.Value;
-        var stable=(releases.Result.Value??[]).Where(r=>r is { Draft:false,Prerelease:false,Published:not null,Tag:not null }
-            && r.Tag.StartsWith('v') && Version.TryParse(r.Tag[1..],out _)).ToArray();
-        var current=stable.FirstOrDefault(r=>r.Tag=="v"+item.Version);
-        var file=Path.GetFileName(item.Download);
-        var asset=current?.Assets?.FirstOrDefault(a=>a!=null && a.Name==file &&
-            a.Url==item.Repository+"/releases/download/v"+item.Version+"/"+file);
-        var compatible=Compatible(item) && (m==null || m.Matches(item) &&
-            Compatible(item with {MinApiVersion=m.Minimum,Requires=m.Requires??item.Requires})) &&
-            (asset?.Digest==null || asset.Digest.Equals("sha256:"+item.Sha256,StringComparison.OrdinalIgnoreCase));
-        return new RepoDetails(readme.Result.Value ?? item.Readme,changelog.Result.Value??"",info.Result.Value?.Stars,
-            current?.Published,asset?.Size,m?.Runtime??"—",m?.Minimum??item.MinApiVersion,m?.Permissions??[],
-            m?.Requires??item.Requires??[],stable.OrderByDescending(x=>x.Published)
-                .Select(x=>new RepoRelease(x.Tag[1..],x.Published!.Value,x.Body??"")).ToArray(),
-            readme.Result.Cached || manifest.Result.Cached && info.Result.Cached && releases.Result.Cached,compatible);
+        var current=snapshot;
+        var meta=current.Metadata.GetValueOrDefault(item.Id);
+        var versions=current.Versions.GetValueOrDefault(item.Id)??[item];
+        var cacheOnly=OfflineOnly||current.Offline;
+        var readme=item.Readme;
+        var notes="";
+        var body="";
+        var minimum=item.MinApiVersion;
+        var permissions=item.Permissions??[];
+        var required=item.Requires??[];
+        var compatible=Compatible(item);
+        var runtime=item.Runtime??"—";
+        bool cached;
+        if(item.DetailSha256!=null)
+        {
+            var result=await ReadDetailAsync(item,token).ConfigureAwait(false);
+            cached=result.Cached;
+            if(result.Value is {} doc)
+            {
+                readme=doc.Readme;notes=doc.Changelog;body=doc.Body;
+            }
+            else if(readme.Length==0)
+                readme=item.Description;
+        }
+        else
+        {
+            // Legacy indexes have inline README and no metadata shards. Read only
+            // version-pinned static files, never repository or release endpoints.
+            var manifest=await ManifestAsync(item,cacheOnly,token).ConfigureAwait(false);
+            var changelog=await ReadAsync(Raw(item)+"CHANGELOG.md",524288,Text,cacheOnly,refresh,token).ConfigureAwait(false);
+            cached=manifest.Cached||changelog.Cached;
+            notes=changelog.Value??"";
+            if(manifest.Value is {} m)
+            {
+                minimum=m.Minimum;
+                runtime=m.Runtime;
+                permissions=m.Permissions??[];
+                required=required.Union(m.Requires??[]).ToArray();
+                compatible=m.Matches(item)&&Compatible(item with {MinApiVersion=minimum,Requires=required});
+            }
+        }
+        var history=versions.Where(x=>x.Published!=null)
+            .Select(x=>new RepoRelease(x.Version,x.Published!.Value,x.Version==item.Version?body:""))
+            .Concat(meta?.Other??[]).OrderByDescending(r=>r.Published).ToArray();
+        return new RepoDetails(readme,notes,meta?.Stars,item.Published,item.PackageBytes,runtime,minimum,
+            permissions,required,history,cached,compatible);
     }
+
 
     private static string Text(byte[] data) => new UTF8Encoding(false,true).GetString(data).TrimStart('\uFEFF').Trim();
     private static T Decode<T>(byte[] data) where T:class =>
@@ -181,8 +226,6 @@ internal sealed partial class Catalog
     }
 
     private readonly ConcurrentDictionary<string,SemaphoreSlim> locks = new();
-    private long apiResume;
-    internal bool ApiLimited => DateTimeOffset.UtcNow.ToUnixTimeSeconds()<Interlocked.Read(ref apiResume);
     private readonly ConcurrentDictionary<string,DateTime> retryAfter = new();
     private sealed record Result<T>(T? Value,bool Cached) where T:class;
 
@@ -192,7 +235,7 @@ internal sealed partial class Catalog
     // Store validated raw responses instead of decoded images. One in-flight
     // transfer per URL; stale bytes remain available on timeout or rate limiting.
     private async Task<Result<T>> ReadAsync<T>(string url,int max,Func<byte[],T> decode,bool cacheOnly,
-        bool refresh,CancellationToken token,string pin="") where T:class
+        bool refresh,CancellationToken token,string pin="",bool immutable=false) where T:class
     {
         var key=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(url+"|"+pin)));
         var path=Path.Combine(state,"repository",key);
@@ -208,10 +251,8 @@ internal sealed partial class Catalog
                 try { prior=decode(await File.ReadAllBytesAsync(path,token).ConfigureAwait(false)); }
                 catch(Exception e) when(Unavailable(e)) { token.ThrowIfCancellationRequested(); }
             }
-            var isApi=url.StartsWith("https://api.github.com/",StringComparison.Ordinal);
-            if(isApi && ApiLimited)return new(prior,true);
-            var ttl=isApi ? TimeSpan.FromMinutes(15) :
-                TimeSpan.FromHours(12);
+            if(immutable && prior!=null)return new(prior,true);
+            var ttl=TimeSpan.FromHours(12);
             if(cacheOnly || !refresh && (prior!=null && now-cache.LastWriteTimeUtc<ttl ||
                 retryAfter.TryGetValue(key,out var until) && now<until))return new(prior,true);
             var temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
