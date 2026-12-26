@@ -57,14 +57,25 @@ internal sealed partial class Catalog(string state, string offline, string hostV
     private static bool AllowedRedirect(Uri source, Uri target)
     {
         if (!target.IsAbsoluteUri || target.Scheme != Uri.UriSchemeHttps || !target.IsDefaultPort ||
-            target.UserInfo.Length != 0 || !source.AbsolutePath.Contains("/releases/download/", StringComparison.Ordinal))
+            target.UserInfo.Length != 0 || target.Fragment.Length!=0 || source.Scheme!="https" ||
+            !source.IsDefaultPort || source.UserInfo.Length!=0)
             return false;
-        return source.Host switch
-        {
-            "github.com" => target.Host is "release-assets.githubusercontent.com" or "objects.githubusercontent.com",
-            "gitee.com" => target.Host is "gitee.com" or "gitee.com.cn",
-            _ => false
-        };
+        if (source.Host=="github.com")
+            return source.AbsolutePath.Contains("/releases/download/",StringComparison.Ordinal) &&
+                target.Host is "release-assets.githubusercontent.com" or "objects.githubusercontent.com";
+        if(source.Host!="gitee.com")return false;
+        if(target.Host=="raw.giteeusercontent.com")
+            return target.AbsolutePath==source.AbsolutePath &&
+                (source.AbsolutePath.StartsWith("/springdoogy/GeoPreviewer-PluginRegistry/raw/main/catalog/",StringComparison.Ordinal) ||
+                 Regex.IsMatch(source.AbsolutePath,@"\A/[\w-]+/GPPlugins-[\w.-]+/raw/v[0-9.]+/"));
+        var release=Regex.Match(source.AbsolutePath,@"\A(/[\w-]+/[\w.-]+)/releases/download/[^/]+/([^/]+)\z");
+        if(release.Success && target.Host=="gitee.com")
+            return Regex.IsMatch(target.AbsolutePath,@"\A"+Regex.Escape(release.Groups[1].Value)+
+                @"/attach_files/[0-9]+/download/"+Regex.Escape(release.Groups[2].Value)+@"\z");
+        return target.Host=="foruda.gitee.com" &&
+            (release.Success||Regex.IsMatch(source.AbsolutePath,@"\A/[\w-]+/[\w.-]+/attach_files/[0-9]+/download/[^/]+\z")) &&
+            Regex.IsMatch(target.AbsolutePath,@"\A/attach_file/[0-9]+/[^/]+\z") &&
+            target.Segments[^1].Equals(source.Segments[^1],StringComparison.OrdinalIgnoreCase);
     }
 
     public IReadOnlyList<Listing> Load()
@@ -252,7 +263,7 @@ internal sealed partial class Catalog(string state, string offline, string hostV
                 if (OfflineOnly || file == item.Download) throw new FileNotFoundException("未找到离线扩展包", local);
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
                 timeout.CancelAfter(TimeSpan.FromMinutes(15));
-                await FetchAsync(item.Download, temp, PackageLimit, timeout.Token, progress).ConfigureAwait(false);
+                await FetchPackageAsync(item,temp,timeout.Token,progress).ConfigureAwait(false);
             }
             if (!await VerifyAsync(temp, item, token).ConfigureAwait(false))
                 throw new InvalidDataException("扩展包校验失败");
@@ -293,6 +304,49 @@ internal sealed partial class Catalog(string state, string offline, string hostV
         if (panel != protocol || panel && minimum != "1.2") return false;
         return root.TryGetProperty("id", out var id) && id.GetString() == item.Id &&
                root.TryGetProperty("version", out var version) && version.GetString() == item.Version;
+    }
+
+    private const int PartSize=64*1024*1024;
+    private async Task FetchPackageAsync(Listing item,string temp,CancellationToken token,IProgress<double>? progress)
+    {
+        var mirror=Source=="gitee" && item.Official &&
+            item.Repository.StartsWith("https://github.com/SpDDoggy/GPPlugins-official-",StringComparison.Ordinal);
+        if(mirror)
+        {
+            var name=Path.GetFileName(item.Download);
+            var url="https://gitee.com/springdoogy/"+(item.Id=="geo.market"
+                ? "GPPlugins-official-GeoMarket/releases/download/v"
+                : "GeoPreviewer-PluginRegistry/releases/download/"+item.Id+"-v")+item.Version+"/"+name;
+            try
+            {
+                if(item.Id!="geo.market" && item.PackageBytes is long size && size>PartSize)
+                {
+                    await using var assembled=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None,81920,true);
+                    for(int i=0;assembled.Length<size;i++)
+                    {
+                        var part=temp+".part";
+                        int length=(int)Math.Min(PartSize,size-assembled.Length);
+                        try
+                        {
+                            await FetchAsync(url+".part"+i.ToString("D3",System.Globalization.CultureInfo.InvariantCulture),
+                                part,length,token).ConfigureAwait(false);
+                            await using var input=File.OpenRead(part);
+                            if(input.Length!=length)throw new InvalidDataException("镜像分卷长度不匹配");
+                            await input.CopyToAsync(assembled,token).ConfigureAwait(false);
+                            progress?.Report((double)assembled.Length/size);
+                        }
+                        finally{File.Delete(part);}
+                    }
+                }
+                else await FetchAsync(url,temp,PackageLimit,token,progress).ConfigureAwait(false);
+                return;
+            }
+            catch(HttpRequestException) when(!token.IsCancellationRequested)
+            {
+                File.Delete(temp);
+            }
+        }
+        await FetchAsync(item.Download,temp,PackageLimit,token,progress).ConfigureAwait(false);
     }
 
     private async Task FetchAsync(string url, string path, int limit, CancellationToken token, IProgress<double>? progress = null)

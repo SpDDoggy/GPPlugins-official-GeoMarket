@@ -87,7 +87,57 @@ var method = typeof(Catalog).GetMethod("AllowedRedirect",System.Reflection.Bindi
 bool Allowed(string source,string target) => (bool)method.Invoke(null,[new Uri(source),new Uri(target)])!;
 var release = n.Repository + "/releases/download/v1.0.1/" + n.Download;
 Check(Allowed(release,"https://release-assets.githubusercontent.com/file"));
-Check(Allowed(release.Replace("github.com","gitee.com"),"https://gitee.com.cn/file"));
+const string ge="https://gitee.com/springdoogy/";
+const string registryPath="GeoPreviewer-PluginRegistry/raw/main/catalog/index.json";
+var rawMirror="https://raw.giteeusercontent.com/springdoogy/"+registryPath;
+Check(Allowed(ge+registryPath,rawMirror));
+Check(!Allowed(ge+registryPath,rawMirror+"x"));
+Check(!Allowed(ge+registryPath,rawMirror.Replace(".com/",".com.evil.test/")));
+var attachment=ge+"GPPlugins-official-GeoMarket/attach_files/4380213/download/GeoMarket-1.2.1.gpplugin";
+var cdn="https://foruda.gitee.com/attach_file/1798310020327793379/geomarket-1.2.1.gpplugin";
+Check(Allowed(ge+"GPPlugins-official-GeoMarket/releases/download/v1.2.1/GeoMarket-1.2.1.gpplugin",attachment));
+Check(Allowed(attachment,cdn));
+Check(!Allowed(attachment,cdn+"x"));
+Check(!Allowed(attachment,cdn.Replace("foruda.","other.")));
+Check(!Allowed(ge+registryPath,cdn));
+var cnHandler=new GitHubHandler();
+using var cnHttp=new HttpClient(cnHandler);
+var china=new Catalog(Path.Combine(root,"china"),Path.Combine(root,"empty"),"5.0.3"){Transport=cnHttp,Source="gitee"};
+foreach(var official in items){
+    var name=official.Download;
+    var original=Path.Combine(args[0],name);
+    long size=new FileInfo(original).Length;
+    var assetUrl=official.Repository+"/releases/download/v"+official.Version+"/"+name;
+    var mirrorUrl=ge+"GeoPreviewer-PluginRegistry/releases/download/"+official.Id+"-v"+official.Version+"/"+name;
+    int calls=0;
+    cnHandler.Respond=uri=>{
+        const int limit=64*1024*1024;
+        string expected=mirrorUrl+(size>limit?".part"+calls.ToString("D3"):"");
+        if(uri.AbsoluteUri!=expected)throw new Exception("Unexpected source "+uri);
+        using var input=File.OpenRead(original);
+        input.Position=(long)calls++*limit;
+        byte[] chunk=new byte[Math.Min(size-input.Position,limit)];
+        input.ReadExactly(chunk);
+        return new HttpResponseMessage{Content=new ByteArrayContent(chunk)};
+    };
+    var full=await china.DownloadAsync(official with {Download=assetUrl,PackageBytes=size},default);
+    Check(new FileInfo(full).Length==size&&calls==(size>67108864?2:1));
+}
+var backup=new Catalog(Path.Combine(root,"fallback"),Path.Combine(root,"empty"),"5.1.0"){Transport=cnHttp,Source="gitee"};
+cnHandler.Respond=uri=>uri.Host=="gitee.com"?new HttpResponseMessage(System.Net.HttpStatusCode.NotFound)
+    :uri.AbsoluteUri==release?new HttpResponseMessage{Content=new StreamContent(File.OpenRead(Path.Combine(args[0],n.Download)))}:throw new Exception("wrong fallback");
+Check(File.Exists(await backup.DownloadAsync(n with {Download=release},default)));
+if(args.Contains("--gitee")){
+    foreach(var h in new[]{"5.0.3","5.1.0"}){
+        var test=new Catalog(Path.Combine(root,"cn"+h),Path.Combine(root,"empty"),h,h=="5.0.3"?"1.1":"1.2"){Source="gitee"};
+        var results=await test.RefreshAsync(default);
+        var m=results.Single(x=>x.Id=="geo.market");
+        var info=await test.DetailsAsync(m,default);
+        Check(info.Readme.Length>0&&info.Published!=null&&info.Compatible);
+        var pkg=await test.DownloadAsync(m,default);
+        Console.WriteLine($"Gitee {h} {results.Count} entries, GeoMarket {m.Version} {new FileInfo(pkg).Length} bytes");
+    }
+}
 Check(!Allowed(release,"http://release-assets.githubusercontent.com/file"));
 Check(!Allowed(release,"https://release-assets.githubusercontent.com.bad.test/file"));
 Check(!Allowed(release,"https://release-assets.githubusercontent.com:1234/file"));
