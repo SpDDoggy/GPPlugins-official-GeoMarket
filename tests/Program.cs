@@ -129,13 +129,20 @@ cnHandler.Respond=uri=>uri.Host=="gitee.com"?new HttpResponseMessage(System.Net.
 Check(File.Exists(await backup.DownloadAsync(n with {Download=release},default)));
 if(args.Contains("--gitee")){
     foreach(var h in new[]{"5.0.3","5.1.0"}){
-        var test=new Catalog(Path.Combine(root,"cn"+h),Path.Combine(root,"empty"),h,h=="5.0.3"?"1.1":"1.2"){Source="gitee"};
+        using var domestic=new HttpClient(new GiteeOnly()){Timeout=TimeSpan.FromMinutes(15)};
+        var test=new Catalog(Path.Combine(root,"cn"+h),Path.Combine(root,"empty"),h,h=="5.0.3"?"1.1":"1.2"){Source="gitee",Transport=domestic};
         var results=await test.RefreshAsync(default);
         var m=results.Single(x=>x.Id=="geo.market");
         var info=await test.DetailsAsync(m,default);
         Check(info.Readme.Length>0&&info.Published!=null&&info.Compatible);
         var pkg=await test.DownloadAsync(m,default);
         Console.WriteLine($"Gitee {h} {results.Count} entries, GeoMarket {m.Version} {new FileInfo(pkg).Length} bytes");
+        if(args.Contains("--all-mirrors"))
+            foreach(var app in results.Where(x=>x.Official&&x.Id!="geo.market")){
+                var pathOnDisk=await test.DownloadAsync(app,default);
+                Check(new FileInfo(pathOnDisk).Length==app.PackageBytes);
+                Console.WriteLine($"Gitee {h} {app.Id} {app.Version} verified {app.Sha256}");
+            }
     }
 }
 Check(!Allowed(release,"http://release-assets.githubusercontent.com/file"));
@@ -355,6 +362,18 @@ if(args.Contains("--live"))
 }
 Console.WriteLine($"PASS {count} checks; offline packages {items[0].Version}, {items[1].Version}");
 
+sealed class GiteeOnly : DelegatingHandler
+{
+    public GiteeOnly():base(new HttpClientHandler{AllowAutoRedirect=false,UseCookies=false}){}
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
+    {
+        var uri=request.RequestUri!;
+        if(uri.Host is not ("gitee.com" or "raw.giteeusercontent.com" or "foruda.gitee.com"))
+            throw new InvalidOperationException("Unexpected fallback: "+uri.Host);
+        Console.WriteLine(uri.Host+uri.AbsolutePath);
+        return base.SendAsync(request,token);
+    }
+}
 sealed class ProgressLog : IProgress<double>
 {
     public List<double> Values {get;} = [];
